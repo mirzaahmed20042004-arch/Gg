@@ -1,25 +1,65 @@
-bbox(s,w,n,e): 24.840780,67.015229,24.873120,67.050871
-  FAIL osm-api try#1 after 2.7s: HTTP 400
-  FAIL osm-api try#2 after 2.0s: HTTP 400
-  FAIL osm-api try#3 after 2.0s: HTTP 400
-  FAIL osm-api try#4 after 2.0s: HTTP 400
-  FAIL osm-api try#5 after 2.0s: HTTP 400
-  FAIL osm-api try#6 after 2.0s: HTTP 400
-falling back to Overpass mirrors with 2x2 sub-boxes...
-  FAIL overpass try#1 overpass-api.de after 34.0s: HTTP 400
-  FAIL overpass try#2 overpass.kumi.systems after 300.0s: This operation was aborted
-  FAIL overpass try#3 overpass.private.coffee after 111.0s: HTTP 400
-  FAIL overpass try#4 overpass.osm.ch after 0.8s: HTTP 400
-  FAIL overpass try#1 overpass-api.de after 31.2s: HTTP 400
-  FAIL overpass try#2 overpass.kumi.systems after 249.9s: HTTP 502
-  FAIL overpass try#3 overpass.private.coffee after 300.0s: This operation was aborted
-  FAIL overpass try#4 overpass.osm.ch after 0.4s: HTTP 400
-  FAIL overpass try#1 overpass-api.de after 32.5s: HTTP 400
-  FAIL overpass try#2 overpass.kumi.systems after 300.0s: This operation was aborted
-  FAIL overpass try#3 overpass.private.coffee after 250.0s: HTTP 400
-  FAIL overpass try#4 overpass.osm.ch after 0.4s: HTTP 400
-  FAIL overpass try#1 overpass-api.de after 0.5s: HTTP 502
-  FAIL overpass try#2 overpass.kumi.systems after 107.4s: HTTP 400
-  FAIL overpass try#3 overpass.private.coffee after 115.6s: HTTP 400
-  FAIL overpass try#4 overpass.osm.ch after 0.4s: HTTP 400
-  FAIL overpass try#1 overpass-api.de after 0.4s: HTTP 502
+box 1/9
+  OK osm-api in 2.3s — 11424 raw elements
+  box total: 3149 slim elements
+box 2/9
+  OK osm-api in 1.4s — 11075 raw elements
+  box total: 2686 slim elements
+box 3/9
+  OK osm-api in 0.7s — 6326 raw elements
+  box total: 961 slim elements
+box 4/9
+  OK osm-api in 0.7s — 6477 raw elements
+  box total: 1135 slim elements
+box 5/9
+  OK osm-api in 0.9s — 10135 raw elements
+  box total: 2231 slim elements
+box 6/9
+  OK osm-api in 0.7s — 8286 raw elements
+  box total: 1083 slim elements
+box 7/9
+  OK osm-api in 0.7s — 5750 raw elements
+  box total: 1255 slim elements
+box 8/9
+  OK osm-api in 0.6s — 6797 raw elements
+  box total: 888 slim elements
+box 9/9
+  OK osm-api in 0.5s — 4242 raw elements
+  box total: 510 slim elements
+
+WROTE project/src/three/karachiTiles.json — 1.53 MB, 36 tiles, 13898 elements
+  -2_-2: 940
+  -1_-2: 288
+  -3_-3: 566
+  -3_-2: 1173
+  -2_-3: 360
+  -3_-1: 1142
+  -2_-1: 813
+  -1_-3: 278
+  0_-3: 345
+  -2_0: 258
+  -3_0: 437
+  -3_1: 244
+  -1_-1: 1387
+  -1_0: 342
+  -2_1: 143
+  -1_2: 296
+  -3_2: 361
+  -2_2: 187
+  -1_1: 259
+  0_-2: 199
+  1_-3: 127
+  0_-1: 241
+  1_-2: 90
+  0_0: 261
+  1_0: 253
+  1_-1: 228
+  0_1: 204
+  2_-1: 240
+  1_2: 74
+  0_2: 322
+  2_1: 184
+  1_1: 203
+  2_-3: 463
+  2_-2: 519
+  2_0: 173
+  2_2: 55
