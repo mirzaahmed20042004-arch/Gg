@@ -33,25 +33,15 @@ const toWorld = (lat, lon) => [(lon - LON0) * M_LON, -(lat - LAT0) * M_LAT];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function overpass(bbox, tries = 5) {
-  const q =
-    `[out:json][timeout:120];(` +
-    `way["building"](${bbox});` +
-    `way["highway"](${bbox});` +
-    `node["shop"]["name"](${bbox});` +
-    `node["amenity"]["name"](${bbox});` +
-    `node["tourism"]["name"](${bbox});` +
-    `way["shop"]["name"](${bbox});` +
-    `way["amenity"]["name"](${bbox});` +
-    `way["tourism"]["name"](${bbox});` +
-    `way["leisure"](${bbox});` +
-    `);out geom;`;
+async function overpass(body, label, tries = 10) {
+  const q = `[out:json][timeout:180];(${body});out geom;`;
   let lastErr = null;
   for (let i = 0; i < tries; i++) {
     const url = ENDPOINTS[i % ENDPOINTS.length];
+    const t0 = Date.now();
     try {
       const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), 180000);
+      const timer = setTimeout(() => ctl.abort(), 240000);
       const r = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -61,15 +51,17 @@ async function overpass(bbox, tries = 5) {
       clearTimeout(timer);
       if (!r.ok) throw new Error("HTTP " + r.status);
       const json = await r.json();
-      if (!json || !Array.isArray(json.elements)) throw new Error("bad payload");
+      const n = json?.elements?.length ?? 0;
+      console.log(`  OK ${label} via ${new URL(url).host} in ${((Date.now() - t0) / 1000).toFixed(1)}s — ${n} elements`);
       return json.elements;
     } catch (e) {
       lastErr = e;
-      console.log(`  retry ${i + 1} (${url}): ${e.message}`);
-      await sleep(4000 + i * 6000);
+      console.log(`  FAIL ${label} try#${i + 1} ${new URL(url).host} after ${((Date.now() - t0) / 1000).toFixed(1)}s: ${e.message}`);
+      await sleep(12000 + i * 8000);
     }
   }
-  throw lastErr;
+  console.log(`  GIVING UP on ${label}: ${lastErr?.message}`);
+  return [];
 }
 
 function slim(el) {
@@ -97,27 +89,17 @@ function slim(el) {
 }
 
 const main = async () => {
-  const xMin = I0 * TILE, xMax = (I1 + 1) * TILE;
-  const zMin = I0 * TILE, zMax = (I1 + 1) * TILE;
-  // 3×3 sub-queries of 1200 m each (Overpass prefers smaller queries)
-  const boxes = [];
-  for (let sx = 0; sx < 3; sx++)
-    for (let sz = 0; sz < 3; sz++) {
-      const xLo = xMin + sx * 1200, zLo = zMin + sz * 1200;
-      const south = LAT0 - (zLo + 1200) / M_LAT;
-      const north = LAT0 - zLo / M_LAT;
-      const west = LON0 + xLo / M_LON;
-      const east = LON0 + (xLo + 1200) / M_LON;
-      boxes.push({ south, west, north, east });
-    }
+  // One query over the whole ±1800 m area (Overpass handles this comfortably)
+  const south = LAT0 - (I1 + 1) * TILE / M_LAT;
+  const north = LAT0 - I0 * TILE / M_LAT;
+  const west = LON0 + I0 * TILE / M_LON;
+  const east = LON0 + (I1 + 1) * TILE / M_LON;
+  const bbox = `${south.toFixed(6)},${west.toFixed(6)},${north.toFixed(6)},${east.toFixed(6)}`;
+  console.log("bbox:", bbox);
 
-  const seen = new Set();
   const all = [];
-  for (let bi = 0; bi < boxes.length; bi++) {
-    const b = boxes[bi];
-    const bbox = `${b.south.toFixed(6)},${b.west.toFixed(6)},${b.north.toFixed(6)},${b.east.toFixed(6)}`;
-    console.log(`box ${bi + 1}/${boxes.length}: ${bbox}`);
-    const els = await overpass(bbox);
+  const seen = new Set();
+  const collect = (els) => {
     let added = 0;
     for (const el of els) {
       const dk = el.type + "/" + el.id;
@@ -126,9 +108,31 @@ const main = async () => {
       const s = slim(el);
       if (s) { all.push(s); added++; }
     }
-    console.log(`  ${els.length} elements (${added} new slim) — total ${all.length}`);
-    await sleep(2500);
-  }
+    return added;
+  };
+
+  // two focused queries: (1) buildings, (2) roads + named POIs + parks
+  const b1 = await overpass(
+    `way["building"](${bbox})`, "buildings"
+  );
+  const added1 = collect(b1);
+  console.log(`buildings collected: ${added1}`);
+
+  await sleep(8000);
+
+  const b2 = await overpass(
+    `way["highway"](${bbox});` +
+    `node["shop"]["name"](${bbox});` +
+    `node["amenity"]["name"](${bbox});` +
+    `node["tourism"]["name"](${bbox});` +
+    `way["shop"]["name"](${bbox});` +
+    `way["amenity"]["name"](${bbox});` +
+    `way["tourism"]["name"](${bbox});` +
+    `way["leisure"](${bbox})`,
+    "roads+POIs"
+  );
+  const added2 = collect(b2);
+  console.log(`roads/POIs collected: ${added2}`);
 
   // split into the app's tile grid by the element's first world coordinate
   const tiles = {};
@@ -143,5 +147,10 @@ const main = async () => {
   const bytes = fs.statSync(out).size;
   console.log(`\nWROTE ${out} — ${(bytes / 1048576).toFixed(2)} MB, ${Object.keys(tiles).length} tiles, ${all.length} elements`);
   for (const [k, v] of Object.entries(tiles)) console.log(`  ${k}: ${v.length}`);
+
+  if (all.length < 500) {
+    console.log("TOO LITTLE DATA — failing the run so it is retried");
+    process.exit(1);
+  }
 };
 main().catch((e) => { console.error("FETCH FAILED:", e); process.exit(1); });
