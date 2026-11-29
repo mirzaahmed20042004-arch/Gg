@@ -102,8 +102,8 @@ async function viaOverpass(bbox, body, tries) {
 
 /* ---------------- source 2: OSM API 0.6 map call ---------------- */
 
-async function viaOsmApi(bbox) {
-  const url = `https://api.openstreetmap.org/api/0.6/map.json?bbox=${bboxApi}`;
+async function viaOsmApi(bboxArg) {
+  const url = `https://api.openstreetmap.org/api/0.6/map.json?bbox=${bboxArg}`;
   for (let i = 0; i < 6; i++) {
     const t0 = Date.now();
     try {
@@ -170,31 +170,41 @@ const main = async () => {
     t.highway !== undefined || t.leisure !== undefined ||
     (t.name !== undefined && (t.shop !== undefined || t.amenity !== undefined || t.tourism !== undefined));
 
-  /* ---- buildings ---- */
-  const b1 = await viaOverpass(bboxOverpass, `way["building"](${bboxOverpass})`, 6);
-  if (b1) collect(b1.map((el) => slimRaw(el.type === "way" ? "w" : "n", el.id, el.geometry?.map((p) => [p?.lat, p?.lon]) ?? [[el.lat, el.lon]], el.tags)).filter(Boolean));
-  if (!b1) {
-    console.log("switching buildings to OSM API 0.6 fallback...");
-    const els = await viaOsmApi(bbox);
-    if (els) collect(assemble(els, isBld));
+  /* ---- PRIMARY: OSM API 0.6 map call (complete nodes+ways with tags for the bbox) ---- */
+  const els = await viaOsmApi(bboxApi);
+  let got = 0;
+  if (els && els.length > 1000) {
+    got += collect(assemble(els, isBld));
+    got += collect(assemble(els, isRest));
+    console.log(`OSM API produced ${got} slim elements`);
   }
 
-  /* ---- roads + POIs + parks ---- */
-  await sleep(5000);
-  const b2 = await viaOverpass(bboxOverpass,
-    `way["highway"](${bboxOverpass});` +
-    `node["shop"]["name"](${bboxOverpass});` +
-    `node["amenity"]["name"](${bboxOverpass});` +
-    `node["tourism"]["name"](${bboxOverpass});` +
-    `way["shop"]["name"](${bboxOverpass});` +
-    `way["amenity"]["name"](${bboxOverpass});` +
-    `way["tourism"]["name"](${bboxOverpass});` +
-    `way["leisure"](${bboxOverpass})`, 6);
-  if (b2) collect(b2.map((el) => slimRaw(el.type === "way" ? "w" : "n", el.id, el.geometry?.map((p) => [p?.lat, p?.lon]) ?? [[el.lat, el.lon]], el.tags)).filter(Boolean));
-  else {
-    console.log("roads via OSM API 0.6 fallback...");
-    const els = await viaOsmApi(bbox);
-    if (els) collect(assemble(els, isRest));
+  /* ---- FALLBACK: Overpass mirrors, 2x2 sub-boxes to keep queries light ---- */
+  if (got < 1000) {
+    console.log("falling back to Overpass mirrors with 2x2 sub-boxes...");
+    const boxes = [];
+    for (const sx of [0, 1]) for (const sz of [0, 1]) {
+      const xLo = west + sx * (east - west) / 2, zLo = south + sz * (north - south) / 2;
+      const s2 = LAT0 - (zLo + 1800) / M_LAT, n2 = LAT0 - zLo / M_LAT;
+      const w2 = LON0 + xLo / M_LON, e2 = LON0 + (xLo + 1800) / M_LON;
+      boxes.push(`${s2.toFixed(6)},${w2.toFixed(6)},${n2.toFixed(6)},${e2.toFixed(6)}`);
+    }
+    for (const bb of boxes) {
+      const b1 = await viaOverpass(bb, `way["building"](${bb})`, 4);
+      if (b1) collect(b1.map((el) => slimRaw(el.type === "way" ? "w" : "n", el.id, el.geometry?.map((q) => [q?.lat, q?.lon]) ?? [[el.lat, el.lon]], el.tags)).filter(Boolean));
+      await sleep(4000);
+      const b2 = await viaOverpass(bb,
+        `way["highway"](${bb});` +
+        `node["shop"]["name"](${bb});` +
+        `node["amenity"]["name"](${bb});` +
+        `node["tourism"]["name"](${bb});` +
+        `way["shop"]["name"](${bb});` +
+        `way["amenity"]["name"](${bb});` +
+        `way["tourism"]["name"](${bb});` +
+        `way["leisure"](${bb})`, 4);
+      if (b2) collect(b2.map((el) => slimRaw(el.type === "way" ? "w" : "n", el.id, el.geometry?.map((q) => [q?.lat, q?.lon]) ?? [[el.lat, el.lon]], el.tags)).filter(Boolean));
+      await sleep(4000);
+    }
   }
 
   /* ---- split into the app's tile grid by the first world coordinate ---- */
