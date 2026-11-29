@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   Batch, tex, speckle, archPath, archWall, archPanel, prism, lathe, tilePlane, std, mapped,
   boxCol, circleCol, rng, type Collider, type Seat,
@@ -12,10 +13,21 @@ export interface Door {
   t: number;
   x: number;
   z: number;
+  /** interaction style: "double" = two-hand push/pull, "single" = one-hand push or pull (future side doors) */
+  style?: "double" | "single";
 }
 export interface Bounds { minX: number; maxX: number; minZ: number; maxZ: number }
+/** A movable library chair the robot can pull out before sitting & push back in after standing. */
+export interface ChairRef {
+  group: THREE.Group;
+  seat: Seat;
+  col: Collider;
+  homeX: number;
+  homeZ: number;
+}
 export interface Hall {
   door: Door;
+  chairs: ChairRef[];
   heights: [number, number, number, number, number][];
   interior: Bounds & { ceil: number };
   outer: Bounds;
@@ -389,7 +401,7 @@ export function buildHall(scene: THREE.Scene, colliders: Collider[], seats: Seat
     scene.add(pivot);
     return pivot;
   };
-  const door: Door = { left: makeLeaf(1), right: makeLeaf(-1), open: false, t: 0, x: 0, z: -55 };
+  const door: Door = { left: makeLeaf(1), right: makeLeaf(-1), open: false, t: 0, x: 0, z: -55, style: "double" };
   colliders.push(boxCol(0, -55, 9, 1.4, () => Math.abs(door.t) < 0.42, 10.5));
   const tymp = new THREE.Mesh(archPanel(9, 0, 4.5), new THREE.MeshStandardMaterial({ color: 0x20363a, roughness: 0.25, metalness: 0.3, side: THREE.DoubleSide }));
   tymp.position.set(0, 10.3, -55);
@@ -439,20 +451,38 @@ export function buildHall(scene: THREE.Scene, colliders: Collider[], seats: Seat
     colliders.push(boxCol(s * 41, z, 22.2, 2.6, undefined, 16));
   }
 
-  // reading tables, chairs, lamps and loose books
+  // reading tables, chairs, lamps and loose books — chairs are individual objects the robot can pull out & push back!
   const pal = [0x7b1e22, 0x1f3a5f, 0x275b3a, 0x8a6a1f, 0x4a2c5e].map((c) => std(c, 0.7));
   const page = std(0xf3ecd8, 0.9);
   const shade = new THREE.MeshStandardMaterial({ color: 0x1f6a4a, emissive: 0x2f8a5f, emissiveIntensity: 0.5, roughness: 0.4 });
   const r = rng(77);
+  const chairs: ChairRef[] = [];
   const chair = (x: number, z: number, yaw: number) => {
-    I.at(x, 0, z, yaw, () => {
-      I.box(wood, 2.2, 0.26, 2.2, 0, 1.6, 0);
-      I.box(wood, 2.2, 0.5, 0.24, 0, 3.9, -1.0);
-      I.box(wood, 2.2, 0.5, 0.24, 0, 2.9, -1.0);
-      for (const sx of [-0.95, 0.95]) { I.box(wood, 0.26, 4.2, 0.26, sx, 2.1, -1.0); I.box(wood, 0.26, 1.5, 0.26, sx, 0.75, 0.95); }
-    });
-    seats.push({ x, z, y: 1.73 + 1.86, yaw });
-    colliders.push(circleCol(x, z, 1.05, 6.2));
+    // One merged wooden geometry per chair so each chair is a single lightweight movable mesh.
+    const parts: THREE.BufferGeometry[] = [];
+    const part = (w: number, h: number, d: number, px: number, py: number, pz: number) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      g.translate(px, py, pz);
+      parts.push(g);
+    };
+    part(2.2, 0.26, 2.2, 0, 1.6, 0);
+    part(2.2, 0.5, 0.24, 0, 3.9, -1.0);
+    part(2.2, 0.5, 0.24, 0, 2.9, -1.0);
+    for (const sx of [-0.95, 0.95]) { part(0.26, 4.2, 0.26, sx, 2.1, -1.0); part(0.26, 1.5, 0.26, sx, 0.75, 0.95); }
+    const merged = mergeGeometries(parts)!;
+    merged.rotateY(yaw);
+    merged.translate(x, 0, z);
+    const mesh = new THREE.Mesh(merged, wood);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const group = new THREE.Group();
+    group.add(mesh);
+    scene.add(group);
+    const seat: Seat = { x, z, y: 1.73 + 1.86, yaw, tag: `chair_${chairs.length}`, homeX: x, homeZ: z };
+    const col = circleCol(x, z, 1.05, 6.2);
+    seats.push(seat);
+    colliders.push(col);
+    chairs.push({ group, seat, col, homeX: x, homeZ: z });
   };
   for (const tx of [-13, 13]) for (const tz of [-69, -85]) {
     I.at(tx, 0, tz, 0, () => {
@@ -532,6 +562,7 @@ export function buildHall(scene: THREE.Scene, colliders: Collider[], seats: Seat
   heights.push([-14.8, 14.8, -54.5, -39.5, 17.0], [-60, 60, -85, -71, 51.7], [-60, 60, -98, -85, 47], [-60, 60, -71, -58, 47], [-60, 60, -105, -98, 41], [-60, 60, -58, -51, 41]);
   return {
     door,
+    chairs,
     heights,
     winExt,
     interiorLights,

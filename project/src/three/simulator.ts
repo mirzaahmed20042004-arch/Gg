@@ -1,6 +1,10 @@
 import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { buildCharacter, resetPose, applyExtras, defaultExtras, RIG_METRICS, type Rig } from "./character";
-import { buildHall, type Bounds } from "./hall";
+import { buildHall, type Bounds, type ChairRef } from "./hall";
 import { buildPark } from "./park";
 import { tex, type Collider, type Seat } from "./kit";
 import { createSky, buildOpenWorld, SUN_DIR, MOON_DIR, WORLD_LIMIT } from "./world";
@@ -48,6 +52,22 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   scene.add(sky.mesh, sky.celestial);
   scene.fog = new THREE.Fog(0xd3e3ee, 160, 3400);
   const camera = new THREE.PerspectiveCamera(50, host.clientWidth / host.clientHeight, 2.5, 8200);
+  // HDR + bloom post-processing so every cyan energy light, the eye mask & the sun genuinely GLOW.
+  const composer = new EffectComposer(
+    renderer,
+    new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: mobile ? 2 : 4 })
+  );
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(host.clientWidth, host.clientHeight);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(host.clientWidth / 2, host.clientHeight / 2),
+    mobile ? 0.42 : 0.5,
+    0.5,
+    1.22
+  );
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
 
   // A procedural equirectangular environment gives metal, glass and wet surfaces stable PBR reflections.
   const environment = tex(512, 256, (ctx, w, h) => {
@@ -78,8 +98,8 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   key.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
   Object.assign(key.shadow.camera, { left: -185, right: 185, top: 185, bottom: -185, near: 8, far: 480 });
   key.shadow.camera.updateProjectionMatrix();
-  key.shadow.bias = -0.0004;
-  key.shadow.normalBias = 0.06;
+  key.shadow.bias = -0.00035;
+  key.shadow.normalBias = 0.12;
   scene.add(key, key.target);
   const tmpLightTarget = new THREE.Vector3();
   let lastShadowX = Infinity, lastShadowZ = Infinity, lastShadowDay = -1;
@@ -111,7 +131,17 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   let crouch = false, crouchW = 0, phase = 0, moveW = 0, airW = 0, land = 0, leanZ = 0, leanX = 0;
   let action: { name: "clap" | "kick" | "punch"; t: number } | null = null;
   let punchLeft = true;
-  let sit: { seat: Seat; from: THREE.Vector3; w: number; leaving: boolean } | null = null;
+  let sit: {
+    seat: Seat;
+    from: THREE.Vector3;
+    w: number;
+    leaving: boolean;
+    /** pull = walk beside chair & slide it out, down = sit down, up = stand up, back = push chair home */
+    stage: "pull" | "down" | "up" | "back";
+    t: number;
+    chair?: ChairRef;
+    spot?: THREE.Vector3;
+  } | null = null;
   let nearSeat: Seat | null = null;
   let last: SimState = { prompt: null, crouching: false, sitting: false, night: false, jet: false };
   let doorDir: 1 | -1 = 1;
@@ -156,23 +186,39 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     p.z = clamp(p.z, -WORLD_LIMIT, WORLD_LIMIT);
   };
 
-  /** Find a clean, unobstructed stand-up spot right in front/side of a chair or bench. */
+  /** Restore a pulled-out chair to its exact home placement. */
+  const restoreChair = (c: ChairRef) => {
+    c.group.position.set(0, 0, 0);
+    c.seat.x = c.homeX;
+    c.seat.z = c.homeZ;
+    if (c.col.kind === "circle") { c.col.x = c.homeX; c.col.z = c.homeZ; }
+  };
+
+  /** Find a clean stand-up spot: for chairs it is BEHIND the pulled-out chair so the robot can push it back in. */
   const findStandSpot = (s: Seat) => {
     const fwX = Math.sin(s.yaw), fwZ = Math.cos(s.yaw);
     const rtX = Math.cos(s.yaw), rtZ = -Math.sin(s.yaw);
-    const candidates: [number, number][] = [
-      [s.x + fwX * 2.0, s.z + fwZ * 2.0],
-      [s.x + rtX * 2.2 + fwX * 0.6, s.z + rtZ * 2.2 + fwZ * 0.6],
-      [s.x - rtX * 2.2 + fwX * 0.6, s.z - rtZ * 2.2 + fwZ * 0.6],
-      [s.x - fwX * 2.1, s.z - fwZ * 2.1],
-    ];
+    const isChair = !!s.tag?.startsWith("chair_");
+    const candidates: [number, number][] = isChair
+      ? [
+          [s.x - fwX * 1.95, s.z - fwZ * 1.95],
+          [s.x + rtX * 2.2 - fwX * 0.6, s.z + rtZ * 2.2 - fwZ * 0.6],
+          [s.x - rtX * 2.2 - fwX * 0.6, s.z - rtZ * 2.2 - fwZ * 0.6],
+          [s.x - fwX * 2.6, s.z - fwZ * 2.6],
+        ]
+      : [
+          [s.x + fwX * 2.0, s.z + fwZ * 2.0],
+          [s.x + rtX * 2.2 + fwX * 0.6, s.z + rtZ * 2.2 + fwZ * 0.6],
+          [s.x - rtX * 2.2 + fwX * 0.6, s.z - rtZ * 2.2 + fwZ * 0.6],
+          [s.x - fwX * 2.1, s.z - fwZ * 2.1],
+        ];
     const baseFloor = Math.max(0, s.y - 1.74);
     for (const [cx, cz] of candidates) {
       const test = new THREE.Vector3(cx, 0, cz);
       resolve(test, baseFloor);
       if (Math.hypot(test.x - cx, test.z - cz) < 0.32) return test;
     }
-    const fallback = new THREE.Vector3(s.x + fwX * 1.85, 0, s.z + fwZ * 1.85);
+    const fallback = new THREE.Vector3(s.x + (isChair ? -1 : 1) * fwX * 1.85, 0, s.z + (isChair ? -1 : 1) * fwZ * 1.85);
     resolve(fallback, baseFloor);
     return fallback;
   };
@@ -187,7 +233,21 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
           sit.leaving = true;
         }
       } else if (nearSeat && grounded) {
-        sit = { seat: nearSeat, from: pos.clone(), w: 0, leaving: false };
+        // Library chairs: first walk beside the chair & pull it out with both hands, then sit (real human style!).
+        const chairRef = nearSeat.tag?.startsWith("chair_") ? hall.chairs.find((c) => c.seat === nearSeat) : undefined;
+        const rtX = Math.cos(nearSeat.yaw), rtZ = -Math.sin(nearSeat.yaw);
+        sit = {
+          seat: nearSeat,
+          from: pos.clone(),
+          w: 0,
+          leaving: false,
+          stage: chairRef ? "pull" : "down",
+          t: 0,
+          chair: chairRef,
+          spot: chairRef
+            ? new THREE.Vector3(nearSeat.x + rtX * 1.6, 0, nearSeat.z + rtZ * 1.6)
+            : undefined,
+        };
         crouch = false; action = null; vel.set(0, 0, 0);
         y = Math.max(0, nearSeat.y - 1.73);
       }
@@ -220,6 +280,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       jet = true;
       grounded = false;
       crouch = false;
+      if (sit?.chair) restoreChair(sit.chair);
       sit = null;
       action = null;
       vy = 0;
@@ -287,6 +348,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    composer.setSize(w, h);
   };
   const ro = new ResizeObserver(resize);
   ro.observe(host);
@@ -423,24 +485,74 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     moveW = damp(moveW, spd > 0.3 ? 1 : 0, 9, dt);
     airW = damp(airW, grounded ? 0 : 1, 14, dt);
 
-    /* ---- sitting ---- */
+    /* ---- sitting: real human chair routine (pull chair out → sit → push off hands → stand → push chair back) ---- */
     if (sit) {
-      sit.w = c01(sit.w + ((sit.leaving ? -1 : 1) * dt) / 0.52);
-      const k = sm(0, 1, sit.w);
-      pos.x = lerp(sit.from.x, sit.seat.x, k);
-      pos.z = lerp(sit.from.z, sit.seat.z, k);
+      sit.t += dt;
       const seatFloorY = Math.max(0, sit.seat.y - 1.73);
-      y = damp(y, seatFloorY, 14, dt);
-      if (!sit.leaving) {
-        facing += wrap(sit.seat.yaw - facing) * (1 - Math.exp(-10 * dt));
-        if (mag > 0.62 && sit.w >= 0.95) {
-          sit.from.copy(findStandSpot(sit.seat));
-          sit.leaving = true;
+      if (sit.stage === "pull") {
+        // Walk beside the chair, grab the backrest with both hands & slide it out away from the table.
+        const PULL_T = 1.3;
+        const walkK = sm(0, 0.32, sit.t / PULL_T);
+        pos.x = lerp(sit.from.x, sit.spot!.x, walkK);
+        pos.z = lerp(sit.from.z, sit.spot!.z, walkK);
+        y = damp(y, seatFloorY, 12, dt);
+        facing += wrap(Math.atan2(sit.seat.x - pos.x, sit.seat.z - pos.z) - facing) * (1 - Math.exp(-9 * dt));
+        const pullK = sm(0.36, 0.8, sit.t / PULL_T);
+        if (pullK > 0 && sit.chair) {
+          const dirX = -Math.sin(sit.seat.yaw), dirZ = -Math.cos(sit.seat.yaw);
+          const cx = sit.chair.homeX + dirX * 1.62 * pullK;
+          const cz = sit.chair.homeZ + dirZ * 1.62 * pullK;
+          sit.chair.group.position.set(cx - sit.chair.homeX, 0, cz - sit.chair.homeZ);
+          sit.chair.seat.x = cx;
+          sit.chair.seat.z = cz;
+          if (sit.chair.col.kind === "circle") { sit.chair.col.x = cx; sit.chair.col.z = cz; }
         }
-      } else if (sit.w <= 0) {
-        sit = null;
-        resolve(pos, y);
-        y = heightAt(pos.x, pos.z, y + 0.5);
+        if (sit.t >= PULL_T) { sit.stage = "down"; sit.from.copy(pos); sit.w = 0; }
+      } else if (sit.stage === "back") {
+        // Stand behind the chair & slide it back under the table with both hands.
+        const BACK_T = 1.0;
+        facing += wrap(sit.seat.yaw - facing) * (1 - Math.exp(-10 * dt));
+        y = damp(y, seatFloorY, 12, dt);
+        const backK = 1 - sm(0.15, 0.85, sit.t / BACK_T);
+        if (sit.chair) {
+          const dirX = -Math.sin(sit.seat.yaw), dirZ = -Math.cos(sit.seat.yaw);
+          const cx = sit.chair.homeX + dirX * 1.62 * backK;
+          const cz = sit.chair.homeZ + dirZ * 1.62 * backK;
+          sit.chair.group.position.set(cx - sit.chair.homeX, 0, cz - sit.chair.homeZ);
+          sit.chair.seat.x = cx;
+          sit.chair.seat.z = cz;
+          if (sit.chair.col.kind === "circle") { sit.chair.col.x = cx; sit.chair.col.z = cz; }
+        }
+        if (sit.t >= BACK_T) {
+          if (sit.chair) restoreChair(sit.chair);
+          sit = null;
+          resolve(pos, y);
+          y = heightAt(pos.x, pos.z, y + 0.5);
+        }
+      } else {
+        // down: lower onto the seat; up: rise back to the stand spot.
+        sit.w = c01(sit.w + ((sit.leaving ? -1 : 1) * dt) / 0.52);
+        const k = sm(0, 1, sit.w);
+        pos.x = lerp(sit.from.x, sit.seat.x, k);
+        pos.z = lerp(sit.from.z, sit.seat.z, k);
+        y = damp(y, seatFloorY, 14, dt);
+        if (!sit.leaving) {
+          facing += wrap(sit.seat.yaw - facing) * (1 - Math.exp(-10 * dt));
+          if (mag > 0.62 && sit.w >= 0.95) {
+            sit.from.copy(findStandSpot(sit.seat));
+            sit.leaving = true;
+            sit.stage = "up";
+          }
+        } else if (sit.w <= 0) {
+          if (sit.chair) {
+            sit.stage = "back";
+            sit.t = 0;
+          } else {
+            sit = null;
+            resolve(pos, y);
+            y = heightAt(pos.x, pos.z, y + 0.5);
+          }
+        }
       }
     }
 
@@ -587,9 +699,11 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     X.spreadL = X.spreadR = clamp(0.08 + airW * 0.28 + land * 0.22, 0.04, 0.45);
     X.energyPulse = 0.5 + 0.5 * Math.sin(t * (2.2 + runF * 2.4));
 
-    // Two-handed automatic door-push gesture when pushing through Frere Hall's double doors
+    // Realistic automatic door interaction: pushing through the heavy double doors uses BOTH hands; stepping out
+    // from inside grips the brass handles and PULLS them open. Future single doors use one hand automatically.
     const toDoorZ = door.z - pos.z;
     const facingDoor = Math.sin(facing) * (door.x - pos.x) + Math.cos(facing) * toDoorZ > 0.2;
+    const pullingDoor = pos.z < door.z;
     const wantPush =
       !jet &&
       !sit &&
@@ -603,21 +717,25 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     pushDoorW = damp(pushDoorW, wantPush ? sm(0, 0.22, 1 - door.t) : 0, 12, dt);
     if (pushDoorW > 0.01) {
       const ext = sm(0, 0.75, door.t);
-      rig.spine.rotation.x += 0.08 * pushDoorW;
-      rig.chest.rotation.x += 0.1 * pushDoorW;
-      for (const s of [1, -1] as const) {
+      const pull = pullingDoor;
+      const arms: (1 | -1)[] = (door.style ?? "double") === "double" ? [1, -1] : [pos.x >= door.x ? 1 : -1];
+      rig.spine.rotation.x += (pull ? -0.07 : 0.09) * pushDoorW;
+      rig.chest.rotation.x += (pull ? -0.05 : 0.1) * pushDoorW;
+      for (const s of arms) {
         const sh = s > 0 ? rig.shoulderL : rig.shoulderR;
         const el = s > 0 ? rig.elbowL : rig.elbowR;
         const wr = s > 0 ? rig.wristL : rig.wristR;
-        sh.rotation.x = lerp(sh.rotation.x, -1.28 - 0.28 * ext, pushDoorW);
-        sh.rotation.y = lerp(sh.rotation.y, -s * (0.18 - 0.12 * ext), pushDoorW);
-        sh.rotation.z = lerp(sh.rotation.z, s * (0.12 + 0.14 * ext), pushDoorW);
-        el.rotation.x = lerp(el.rotation.x, -0.78 + 0.52 * ext, pushDoorW);
-        wr.rotation.x = lerp(wr.rotation.x, 0.55, pushDoorW);
+        sh.rotation.x = lerp(sh.rotation.x, -1.26 - 0.28 * ext, pushDoorW);
+        sh.rotation.y = lerp(sh.rotation.y, -s * (0.18 - 0.1 * ext), pushDoorW);
+        sh.rotation.z = lerp(sh.rotation.z, s * (pull ? 0.06 : 0.12 + 0.14 * ext), pushDoorW);
+        el.rotation.x = lerp(el.rotation.x, pull ? -0.5 - 0.55 * ext : -0.78 + 0.52 * ext, pushDoorW);
+        wr.rotation.x = lerp(wr.rotation.x, pull ? 0.32 : 0.55, pushDoorW);
       }
-      X.curlL = lerp(X.curlL, 0.07, pushDoorW);
-      X.curlR = lerp(X.curlR, 0.07, pushDoorW);
-      X.spreadL = X.spreadR = lerp(X.spreadL, 0.38, pushDoorW);
+      const grip = pull ? 0.42 : 0.07;
+      const spreadV = pull ? 0.12 : 0.38;
+      X.curlL = lerp(X.curlL, grip, pushDoorW);
+      X.curlR = lerp(X.curlR, grip, pushDoorW);
+      X.spreadL = X.spreadR = lerp(X.spreadL, spreadV, pushDoorW);
     }
 
     if (jet) {
@@ -649,7 +767,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     }
 
     /* ---- sit pose (calibrated to the seat's local height above the floor so benches & library chairs align 100%!) ---- */
-    if (sit) {
+    if (sit && (sit.stage === "down" || sit.stage === "up")) {
       snap();
       const localSeatY = clamp(sit.seat.y - y, 1.2, 2.5);
       rig.hips.position.set(0, localSeatY + 0.38, -0.18);
@@ -674,6 +792,50 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       rig.wristR.rotation.set(-0.08, 0, -0.06);
       X.curlL = X.curlR = 0.32;
       blend(sm(0, 1, sit.w));
+      // While standing up the robot pushes itself off the seat with both hands like a real human!
+      if (sit.stage === "up") {
+        const wOut = 1 - sit.w;
+        const pushOff = sm(0, 0.45, wOut) * (1 - sm(0.5, 0.95, wOut));
+        if (pushOff > 0.01) {
+          rig.spine.rotation.x += 0.24 * pushOff;
+          rig.chest.rotation.x += 0.14 * pushOff;
+          for (const s of [1, -1] as const) {
+            const sh = s > 0 ? rig.shoulderL : rig.shoulderR;
+            const el = s > 0 ? rig.elbowL : rig.elbowR;
+            const wr = s > 0 ? rig.wristL : rig.wristR;
+            sh.rotation.x = lerp(sh.rotation.x, -0.68, pushOff);
+            sh.rotation.z = lerp(sh.rotation.z, s * 0.06, pushOff);
+            el.rotation.x = lerp(el.rotation.x, -0.3, pushOff);
+            wr.rotation.x = lerp(wr.rotation.x, 0.3, pushOff);
+          }
+          X.curlL = lerp(X.curlL, 0.3, pushOff);
+          X.curlR = lerp(X.curlR, 0.3, pushOff);
+          X.spreadL = X.spreadR = lerp(X.spreadL, 0.15, pushOff);
+        }
+      }
+    }
+
+    // Chair grab pose while pulling the chair out & chair push pose while sliding it back under the table.
+    if (sit && (sit.stage === "pull" || sit.stage === "back")) {
+      const tt = sit.stage === "pull" ? sit.t / 1.3 : sit.t / 1.0;
+      const hands = sm(0.28, 0.4, tt) * (1 - sm(0.82, 0.96, tt));
+      if (hands > 0.01) {
+        rig.spine.rotation.x += 0.17 * hands;
+        rig.chest.rotation.x += 0.1 * hands;
+        for (const s of [1, -1] as const) {
+          const sh = s > 0 ? rig.shoulderL : rig.shoulderR;
+          const el = s > 0 ? rig.elbowL : rig.elbowR;
+          const wr = s > 0 ? rig.wristL : rig.wristR;
+          sh.rotation.x = lerp(sh.rotation.x, -1.12, hands);
+          sh.rotation.y = lerp(sh.rotation.y, -s * 0.1, hands);
+          sh.rotation.z = lerp(sh.rotation.z, s * 0.08, hands);
+          el.rotation.x = lerp(el.rotation.x, -0.42, hands);
+          wr.rotation.x = lerp(wr.rotation.x, 0.28, hands);
+        }
+        X.curlL = lerp(X.curlL, 0.5, hands);
+        X.curlR = lerp(X.curlR, 0.5, hands);
+        X.spreadL = X.spreadR = lerp(X.spreadL, 0.14, hands);
+      }
     }
 
     /* ---- one-shot actions ---- */
@@ -756,12 +918,18 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     key.intensity = 0.9 + 2.0 * day;
     key.color.setHex(0x9db6e8).lerp(new THREE.Color(0xfff0d6), day);
     const sunFrom = MOON_DIR.clone().lerp(SUN_DIR, day).normalize();
-    // Keep shadow target grounded at y = 0 and snapped to a 0.5-unit grid so park/hall/tree shadows stay stable both walking and flying.
-    const lightTarget = tmpLightTarget.set(Math.round(pos.x * 2) / 2, 0, Math.round(pos.z * 2) / 2);
+    // Snap the shadow-camera target in EXACT shadow-map texel increments so shadow edges can never shimmer or blink
+    // while walking, and shadows stay crisp & stable both in motion and at rest.
+    const shadowTexel = 370 / (mobile ? 1024 : 2048);
+    const lightTarget = tmpLightTarget.set(
+      Math.round(pos.x / shadowTexel) * shadowTexel,
+      0,
+      Math.round(pos.z / shadowTexel) * shadowTexel
+    );
     key.position.copy(sunFrom).multiplyScalar(210).add(lightTarget);
     key.target.position.copy(lightTarget);
     // Re-render shadows only when the light, day, character, or door actually moved (smooth + no waste).
-    if (lightTarget.x !== lastShadowX || lightTarget.z !== lastShadowZ || Math.abs(day - lastShadowDay) > 0.001 || spd > 0.05 || jet || (door.t > 0 && door.t < 1)) {
+    if (lightTarget.x !== lastShadowX || lightTarget.z !== lastShadowZ || Math.abs(day - lastShadowDay) > 0.001 || spd > 0.05 || jet || (door.t > 0 && door.t < 1) || !!sit) {
       renderer.shadowMap.needsUpdate = true;
       lastShadowX = lightTarget.x; lastShadowZ = lightTarget.z; lastShadowDay = day;
     }
@@ -774,7 +942,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
 
     let prompt: string | null = null;
     nearSeat = null;
-    if (sit) prompt = sit.leaving ? null : "Stand up";
+    if (sit) prompt = sit.leaving || sit.stage === "pull" || sit.stage === "back" ? null : "Stand up";
     else if (grounded) {
       let best = 5.6;
       for (const s of seats) {
@@ -813,7 +981,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     camera.position.set(camTarget.x + Math.sin(camYaw) * cp * camDist, Math.max(0.8, camTarget.y + sp * camDist), camTarget.z + Math.cos(camYaw) * cp * camDist);
     camera.lookAt(camTarget);
 
-    renderer.render(scene, camera);
+    composer.render();
     if (!ready) { ready = true; opts.onReady?.(); }
   };
   tick();
@@ -843,6 +1011,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
         }
       });
       environment.dispose();
+      composer.dispose();
       renderer.dispose();
       canvas.remove();
     },
