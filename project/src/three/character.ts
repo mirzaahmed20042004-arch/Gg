@@ -233,8 +233,8 @@ function buildFaceMaskGeo(): THREE.BufferGeometry {
     const a = index.getX(t), b = index.getX(t + 1), c = index.getX(t + 2);
     if (
       Math.min(pos.getZ(a), pos.getZ(b), pos.getZ(c)) > 0.04 &&
-      Math.min(pos.getY(a), pos.getY(b), pos.getY(c)) > 0.5 &&
-      Math.max(pos.getY(a), pos.getY(b), pos.getY(c)) < 0.72
+      Math.min(pos.getY(a), pos.getY(b), pos.getY(c)) > 0.36 &&
+      Math.max(pos.getY(a), pos.getY(b), pos.getY(c)) < 0.86
     ) {
       keep.push(a, b, c);
     }
@@ -622,21 +622,6 @@ export function buildCharacter(): Rig {
   add(head, visorGeo, armorWhite, 0, 0, 0.013, { s: [HS, HS, HS] });
   // Full-face glowing blue eye mask — one seamless curved band, no holes, same cyan energy glow as the body lights!
   add(head, buildFaceMaskGeo(), energyMat, 0, 0, 0.013, { s: [HS * 1.05, HS * 1.05, HS * 1.05] });
-
-  // Sleek cybernetic over-ear headphones: arched crown band + cushioned ear cups + glowing cyan accent rings
-  const bandG = new THREE.TorusGeometry(1, 0.098, 14, 42, Math.PI);
-  for (const s of [-1, 1] as Side[]) {
-    // Cushioned dark ear cup pressed against the head side + pearl-white outer shell cap
-    add(head, hubCylG, darkAlloy, s * 0.545, 0.57, -0.022, { r: [0, 0, Math.PI / 2], s: [0.209, 0.132, 0.209] });
-    add(head, hubCylG, armorWhite, s * 0.615, 0.57, -0.022, { r: [0, 0, Math.PI / 2], s: [0.165, 0.056, 0.165] });
-    // Thin glowing cyan-blue accent ring on the outer face of each cup (same energy glow as the body lights!)
-    add(head, ringTorusG, energyMat, s * 0.648, 0.57, -0.022, { r: [0, (s * Math.PI) / 2, 0], s: [0.108, 0.108, 0.4], tiny: true });
-    // Soft inner pad ring touching the head
-    add(head, thinTorusG, carbonFrame, s * 0.475, 0.57, -0.022, { r: [0, (s * Math.PI) / 2, 0], s: [0.152, 0.152, 0.5], tiny: true });
-  }
-  // Crown band arcs cleanly over the top of the skull between both cups
-  add(head, bandG, carbonFrame, 0, 0.48, -0.022, { s: [0.572, 0.572, 0.572] });
-  add(head, bandG, armorWhite, 0, 0.5, -0.022, { s: [0.575, 0.575, 0.575] });
 
   /* ==========================================================================
    * 5. ARTICULATED 5-DIGIT CYBERNETIC HANDS

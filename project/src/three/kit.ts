@@ -13,11 +13,6 @@ export interface Seat {
   y: number;
   /** direction the sitter faces */
   yaw: number;
-  /** optional identity tag (library chairs use it for the pull-out / push-in behaviour) */
-  tag?: string;
-  /** original placement of a movable seat (chair) so it can be returned after standing up */
-  homeX?: number;
-  homeZ?: number;
 }
 
 export const boxCol = (x: number, z: number, w: number, d: number, active?: () => boolean, top?: number): Collider => ({
