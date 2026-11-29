@@ -594,20 +594,16 @@ export function buildCharacter(): Rig {
   // Smooth uninterrupted pearl-white front visor & upper cranium
   add(head, visorGeo, armorWhite, 0, 0, 0.013, { s: [HS, HS, HS] });
 
-  // Crisp dark temple/jawline separation seam & horizontal back occipital seam (Front + Back reference!)
-  add(head, thinTorusG, darkAlloy, 0, 0.53, -0.02, { r: [0.12, Math.PI / 2, 0], s: [0.49, 0.52, 0.46], tiny: true });
-  add(head, thinTorusG, darkAlloy, 0, 0.62, -0.09, { r: [1.34, 0, 0], s: [0.43, 0.46, 0.46], tiny: true });
-  // Central rear cervical notch + twin lower occipital white cheek/jaw plates (Back reference!)
-  add(head, unitBoxG, darkAlloy, 0, 0.24, -0.38, { r: [0.28, 0, 0], s: [0.088, 0.31, 0.11], tiny: true });
+  // Twin lower occipital white cheek/jaw plates keep the back head beautifully sculpted (Back reference!)
   for (const s of [-1, 1] as Side[]) {
     add(head, hiSphereG, armorTrim, s * 0.21, 0.32, -0.24, {
       r: [0.28, -s * 0.38, 0],
       s: [0.21, 0.26, 0.21],
       tiny: true,
     });
-    // Concentric glowing cyan-blue ear/temple sensor pod + sleek white outer C-arch
-    addJointDial(head, s * 0.45, 0.56, -0.02, 0.156, (s * Math.PI) / 2);
-    add(head, thinTorusG, armorWhite, s * 0.44, 0.56, -0.02, {
+    // Smooth pearl-white ear pod with a sleek white C-arch — no dark seams or glowing rings anywhere on the back head
+    add(head, midSphereG, armorWhite, s * 0.44, 0.52, -0.01, { s: [0.115, 0.135, 0.115] });
+    add(head, thinTorusG, armorWhite, s * 0.45, 0.52, -0.01, {
       r: [0, (s * Math.PI) / 2, 0],
       s: [0.185, 0.185, 0.85],
       tiny: true,
@@ -621,42 +617,43 @@ export function buildCharacter(): Rig {
     const sideTag = side === 1 ? "L" : "R";
     const group = regBone(`hand${sideTag}`, parent);
     group.rotation.y = (-side * Math.PI) / 2;
+    group.scale.setScalar(1.22);
 
-    // Dark mechanical palm + sculpted white dorsal hand plate + knuckle bar
-    add(group, hiSphereG, carbonFrame, 0, -0.15, 0, { s: [0.145, 0.165, 0.058], tiny: true });
-    add(group, hiSphereG, armorWhite, 0, -0.142, -side * 0.023, { s: [0.141, 0.155, 0.05], tiny: true });
-    add(group, unitBoxG, titaniumTrim, 0, -0.27, 0, { s: [0.25, 0.034, 0.068], tiny: true });
+    // Dark mechanical palm + sculpted white dorsal hand plate + knuckle bar — real-size feminine hand
+    add(group, hiSphereG, carbonFrame, 0, -0.16, 0, { s: [0.165, 0.19, 0.07], tiny: true });
+    add(group, hiSphereG, armorWhite, 0, -0.152, -side * 0.026, { s: [0.16, 0.178, 0.06], tiny: true });
+    add(group, unitBoxG, titaniumTrim, 0, -0.3, 0, { s: [0.3, 0.038, 0.08], tiny: true });
 
     const fingers: FingerChain[] = [];
-    const fx = [-0.107, -0.036, 0.036, 0.107];
+    const fx = [-0.125, -0.042, 0.042, 0.125];
     const fl = [0.9, 1.0, 0.94, 0.78];
     for (let i = 0; i < 4; i++) {
       const L = fl[i];
       const prox = regBone(`finger${sideTag}_${i}_prox`, group);
-      prox.position.set(fx[i], -0.3, 0);
-      add(prox, midSphereG, darkAlloy, 0, 0, 0, { s: [0.03, 0.03, 0.03], tiny: true });
-      add(prox, unitCapG, armorWhite, 0, -0.061 * L, 0, { s: [0.027, 0.071 * L, 0.027], tiny: true });
+      prox.position.set(fx[i], -0.335, 0);
+      add(prox, midSphereG, darkAlloy, 0, 0, 0, { s: [0.038, 0.038, 0.038], tiny: true });
+      add(prox, unitCapG, armorWhite, 0, -0.075 * L, 0, { s: [0.036, 0.09 * L, 0.036], tiny: true });
 
       const mid = regBone(`finger${sideTag}_${i}_mid`, prox);
-      mid.position.set(0, -0.122 * L, 0);
-      add(mid, midSphereG, darkAlloy, 0, 0, 0, { s: [0.025, 0.025, 0.025], tiny: true });
-      add(mid, unitCapG, armorWhite, 0, -0.048 * L, 0, { s: [0.024, 0.054 * L, 0.024], tiny: true });
+      mid.position.set(0, -0.155 * L, 0);
+      add(mid, midSphereG, darkAlloy, 0, 0, 0, { s: [0.032, 0.032, 0.032], tiny: true });
+      add(mid, unitCapG, armorWhite, 0, -0.06 * L, 0, { s: [0.03, 0.07 * L, 0.03], tiny: true });
 
       const dist = regBone(`finger${sideTag}_${i}_dist`, mid);
-      dist.position.set(0, -0.096 * L, 0);
-      add(dist, unitCapG, darkAlloy, 0, -0.036 * L, 0, { s: [0.02, 0.04 * L, 0.02], tiny: true });
+      dist.position.set(0, -0.125 * L, 0);
+      add(dist, unitCapG, darkAlloy, 0, -0.05 * L, 0, { s: [0.025, 0.055 * L, 0.025], tiny: true });
 
       fingers.push({ prox, mid, dist });
     }
 
     const thumbProx = regBone(`thumb${sideTag}_prox`, group);
-    thumbProx.position.set(-0.134, -0.172, side * 0.031);
-    add(thumbProx, midSphereG, darkAlloy, 0, 0, 0, { s: [0.033, 0.033, 0.033], tiny: true });
-    add(thumbProx, unitCapG, armorWhite, 0, -0.058, 0, { s: [0.03, 0.061, 0.03], tiny: true });
+    thumbProx.position.set(-0.165, -0.19, side * 0.038);
+    add(thumbProx, midSphereG, darkAlloy, 0, 0, 0, { s: [0.04, 0.04, 0.04], tiny: true });
+    add(thumbProx, unitCapG, armorWhite, 0, -0.075, 0, { s: [0.037, 0.085, 0.037], tiny: true });
 
     const thumbDist = regBone(`thumb${sideTag}_dist`, thumbProx);
-    thumbDist.position.set(0, -0.113, 0);
-    add(thumbDist, unitCapG, armorWhite, 0, -0.046, 0, { s: [0.025, 0.048, 0.025], tiny: true });
+    thumbDist.position.set(0, -0.145, 0);
+    add(thumbDist, unitCapG, armorWhite, 0, -0.058, 0, { s: [0.031, 0.062, 0.031], tiny: true });
 
     return { group, fingers, thumb: { prox: thumbProx, dist: thumbDist }, side };
   };
