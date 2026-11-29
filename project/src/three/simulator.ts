@@ -161,6 +161,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       // Real streamed city buildings block movement just like every other solid.
       for (const c of city.collidersNear(p.x, p.z, R + 2)) {
         if (c.kind !== "box") continue;
+        if (c.active && !c.active()) continue; // e.g. flyover decks (walk under, land on top)
         if (c.top !== undefined && py >= c.top) continue;
         const nx = clamp(p.x, c.minX, c.maxX), nz = clamp(p.z, c.minZ, c.maxZ);
         const dx = p.x - nx, dz = p.z - nz, d2 = dx * dx + dz * dz;
@@ -350,14 +351,13 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     const locked = !jet && (!!sit || action?.name === "kick" || action?.name === "punch");
     let speed = 0;
     if (!locked && mag > 0.06) {
-      // Realistic human pace: walk ~10.8 km/h, sprint ~29.5 km/h (matches exact real-world metres)
       speed = jet
-        ? 30 * mag
+        ? 48 * mag
         : crouchW > 0.5
-          ? 1.3 * mag
+          ? 4.0 * mag
           : mag <= 0.84
-            ? 3.0 * (mag / 0.84)
-            : lerp(3.0, 8.2, (mag - 0.84) / 0.16);
+            ? 7.2 * (mag / 0.84)
+            : lerp(7.2, 16.8, (mag - 0.84) / 0.16);
     }
     // Gently pace forward walk right as hands push the heavy Frere Hall doors open so hands contact & push realistically
     const nearClosedDoor =
@@ -367,7 +367,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       Math.abs(pos.x - door.x) < 4.5 &&
       Math.abs(pos.z - door.z) < 4.2 &&
       door.t < 0.55;
-    if (nearClosedDoor && speed > 1.6) speed = lerp(1.6, speed, door.t / 0.55);
+    if (nearClosedDoor && speed > 3.6) speed = lerp(3.6, speed, door.t / 0.55);
     const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
     const dirX = mag ? (fx * iy - fz * ix) / mag : 0, dirZ = mag ? (fz * iy + fx * ix) / mag : 0;
     const rate = jet ? 2.3 : grounded ? (speed > 0.1 ? 9 : 12) : 2.5;
@@ -471,27 +471,27 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     const breath = Math.sin(t * 1.65);
     const idleShift = Math.sin(t * 0.58) * idleW * (1 - crouchW) * (1 - airW);
 
-    // Three smooth gait regimes at real-world pace: walk (<=3.0 m/s), run (3.0..5.5), sprint (5.5..8.2)
-    const runF = c01((spd - 3.0) / 2.5);
-    const sprintF = c01((spd - 5.3) / 2.9);
-    const baseC = lerp(lerp(lerp(1.65, 2.31, runF), 2.72, sprintF), 1.05, crouchW);
+    // Three smooth gait regimes calibrated to the tall figure: walk (<=7.2), run (7.2..12.6), sprint (12.6..16.8)
+    const runF = c01((spd - 7.2) / 5.4);
+    const sprintF = c01((spd - 12.2) / 4.6);
+    const baseC = lerp(lerp(lerp(4.75, 8.59, runF), 10.62, sprintF), 3.85, crouchW);
     // Scale stride length proportionally at low startup/braking speeds so 2*A === duty*C -> exact zero foot sliding!
-    const lowSpdScale = clamp(spd / 2.2, 0.24, 1);
+    const lowSpdScale = clamp(spd / 5.8, 0.24, 1);
     const C = baseC * lerp(1, lowSpdScale, 1 - runF);
     if (grounded && spd > 0.02) phase = (phase + (spd * dt) / C) % 1;
 
     const duty = lerp(lerp(0.58, 0.40, runF), 0.33, sprintF);
     const A = ((duty * C) / 2) * moveW;
-    const lift = lerp(lerp(0.24, 0.58, runF), 0.85, sprintF) * moveW;
-    const stopBrake = c01(-accel / 15) * moveW * (1 - airW);
+    const lift = lerp(lerp(0.62, 1.56, runF), 2.03, sprintF) * moveW;
+    const stopBrake = c01(-accel / 32) * moveW * (1 - airW);
 
-    const gaitBounce = -0.032 * Math.cos(phase * 2 * TAU) * lerp(1, 1.45, runF);
+    const gaitBounce = -0.075 * Math.cos(phase * 2 * TAU) * lerp(1, 1.45, runF);
     const drop =
-      moveW * (lerp(lerp(0.14, 0.21, runF), 0.25, sprintF) + gaitBounce) +
-      stopBrake * 0.06 +
-      crouchW * 0.72 +
-      land * 0.45 +
-      idleW * (0.014 + 0.004 * (1 + breath));
+      moveW * (lerp(lerp(0.32, 0.48, runF), 0.56, sprintF) + gaitBounce) +
+      stopBrake * 0.13 +
+      crouchW * 1.5 +
+      land * 0.9 +
+      idleW * (0.029 + 0.009 * (1 + breath));
     const hipH = HIP - drop;
 
     const sw = Math.cos(phase * TAU);

@@ -1,0 +1,25 @@
+name: fetch-karachi-osm
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/6581c0cb-gg]
+    paths: ["scripts/fetch_karachi.mjs", ".github/workflows/fetch-karachi-osm.yml"]
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Fetch real Karachi OSM core from Overpass
+        run: node scripts/fetch_karachi.mjs
+      - name: Commit bundled data
+        run: |
+          git config user.name "karachi-bot"
+          git config user.email "karachi-bot@users.noreply.github.com"
+          git add project/src/three/karachiTiles.json
+          git diff --cached --quiet || (git commit -m "Add real Karachi OSM core data (auto-fetched from Overpass)" && git push)

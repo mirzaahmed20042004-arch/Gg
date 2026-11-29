@@ -1,14 +1,16 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { Collider } from "./kit";
+import KARACHI_CORE from "./karachiTiles.json";
 
 /* ============================================================================
  * REAL KARACHI — the whole city streamed from live OpenStreetMap data.
  * Everything is placed with exact real-world metre coordinates centred on
  * Frere Hall (Bagh-e-Jinnah, Saddar), so every road, building, shop & park
- * sits at its true position with true distances. The map streams in around
- * the player and is cached in the browser, so exploring the city builds up
- * a huge locally-cached world (gigabytes over time) that stays instant.
+ * sits at its true position with true distances. The city core is BUNDLED
+ * (real OSM data shipped inside the app — instant city on first load) and
+ * everything beyond keeps streaming live from Overpass, cached in the
+ * browser, so exploring builds up a huge locally-cached real world.
  * ========================================================================== */
 
 /** Frere Hall's exact real-world coordinates (Saddar, Karachi). */
@@ -81,7 +83,59 @@ export class ColliderGrid {
 const OVERPASS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
 ];
+
+/**
+ * Slim element shipped/streamed per tile:
+ * [type("w"=way / "n"=node), osmId, flatGeom[x0,z0,x1,z1,...] (already world metres), keptTags]
+ */
+export type SlimEl = [string, number, number[], Record<string, string>];
+
+const TAG_KEEP = [
+  "name", "building", "highway", "leisure", "shop", "amenity", "tourism",
+  "craft", "office", "landuse", "natural", "waterway", "man_made", "sport",
+  "religion", "building:levels", "height", "bridge", "tunnel", "layer",
+  "width", "lanes",
+];
+
+interface OsmNode { lat: number; lon: number }
+interface OsmEl {
+  type: "node" | "way";
+  id: number;
+  lat?: number;
+  lon?: number;
+  geometry?: (OsmNode | null)[];
+  tags?: Record<string, string>;
+}
+
+/** Convert a raw Overpass element (lat/lon) into the slim world-metre form. */
+function toSlim(el: OsmEl): SlimEl | null {
+  const g: number[] = [];
+  if (el.type === "node") {
+    if (el.lat == null || el.lon == null) return null;
+    const [x, z] = toWorld(el.lat, el.lon);
+    g.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
+  } else {
+    if (!el.geometry) return null;
+    for (const p of el.geometry) {
+      if (!p) continue;
+      const [x, z] = toWorld(p.lat, p.lon);
+      const lx = Math.round(x * 10) / 10, lz = Math.round(z * 10) / 10;
+      const n = g.length;
+      if (n >= 2 && Math.abs(lx - g[n - 2]) < 0.4 && Math.abs(lz - g[n - 1]) < 0.4) continue;
+      g.push(lx, lz);
+    }
+    if (g.length < 4) return null;
+  }
+  const tg: Record<string, string> = {};
+  if (el.tags) for (const k of TAG_KEEP) if (el.tags[k] !== undefined) tg[k] = el.tags[k];
+  if (!Object.keys(tg).length) return null;
+  return [el.type === "way" ? "w" : "n", el.id, g, tg];
+}
+
+/** Bundled real OSM core tiles (auto-fetched from Overpass at build time). */
+const CORE = KARACHI_CORE as unknown as Record<string, SlimEl[]>;
 
 function idbOpen(): Promise<IDBDatabase | null> {
   return new Promise((res) => {
@@ -123,6 +177,7 @@ async function overpassFetch(s: number, w: number, n: number, e: number): Promis
     `way["highway"](${bbox});` +
     `node["shop"]["name"](${bbox});` +
     `node["amenity"]["name"](${bbox});` +
+    `node["tourism"]["name"](${bbox});` +
     `way["shop"]["name"](${bbox});` +
     `way["amenity"]["name"](${bbox});` +
     `way["tourism"]["name"](${bbox});` +
@@ -230,6 +285,7 @@ const MATS = {
   park: new THREE.MeshStandardMaterial({ color: 0x4f8a3c, roughness: 0.95 }),
   stall: new THREE.MeshStandardMaterial({ color: 0x7a5230, roughness: 0.8 }),
   mark: new THREE.MeshStandardMaterial({ color: 0xe8e4d8, roughness: 0.8 }),
+  pillar: new THREE.MeshStandardMaterial({ color: 0x9b968c, roughness: 0.9 }),
 };
 const WALL_MATS = [MATS.wallA, MATS.wallB, MATS.wallC, MATS.wallD];
 const ROOF_MATS = [MATS.roof, MATS.roofDark];
@@ -254,17 +310,60 @@ function makeSignMat(name: string): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.5, side: THREE.DoubleSide });
 }
 
-/* ---------------- helpers ---------------- */
+/* ---------------- real satellite ground (Esri World Imagery) ---------------- */
 
-interface OsmNode { lat: number; lon: number }
-interface OsmEl {
-  type: "node" | "way";
-  id: number;
-  lat?: number;
-  lon?: number;
-  geometry?: (OsmNode | null)[];
-  tags?: Record<string, string>;
+const ESRI_TILE = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile";
+
+const mercYf = (lat: number, n: number) => {
+  const r = (Math.max(-85.05, Math.min(85.05, lat)) * Math.PI) / 180;
+  return ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n;
+};
+
+/** Ground slab material with real satellite imagery stitched from Esri tiles. */
+function satGround(ix: number, iz: number): THREE.MeshStandardMaterial {
+  const c = document.createElement("canvas");
+  const x0 = ix * TILE, z0 = iz * TILE;
+  const lonW = FRERE_HALL_LON + x0 / M_PER_DEG_LON;
+  const lonE = FRERE_HALL_LON + (x0 + TILE) / M_PER_DEG_LON;
+  const latN = FRERE_HALL_LAT - z0 / M_PER_DEG_LAT;
+  const latS = FRERE_HALL_LAT - (z0 + TILE) / M_PER_DEG_LAT;
+  const z = 17, n = 2 ** z;
+  const xt0 = Math.floor(((lonW + 180) / 360) * n);
+  const xt1 = Math.floor(((lonE + 180) / 360) * n);
+  const yt0 = Math.floor(mercYf(latN, n));
+  const yt1 = Math.floor(mercYf(latS, n));
+  const cols = xt1 - xt0 + 1, rows = yt1 - yt0 + 1;
+  c.width = cols * 256; c.height = rows * 256;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#b7b1a4"; // concrete fallback while imagery loads
+  ctx.fillRect(0, 0, c.width, c.height);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  for (let ty = yt0; ty <= yt1; ty++)
+    for (let tx = xt0; tx <= xt1; tx++) {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        ctx.drawImage(img, (tx - xt0) * 256, (ty - yt0) * 256, 256, 256);
+        tex.needsUpdate = true;
+      };
+      img.src = `${ESRI_TILE}/${z}/${ty}/${tx}`;
+    }
+  // map the city tile onto the exact stitched image area
+  const xfW = ((lonW + 180) / 360) * n, xfE = ((lonE + 180) / 360) * n;
+  const yfN = mercYf(latN, n), yfS = mercYf(latS, n);
+  const u0 = ((xfW - xt0) * 256) / c.width, u1 = ((xfE - xt0) * 256) / c.width;
+  const vN = 1 - ((yfN - yt0) * 256) / c.height, vS = 1 - ((yfS - yt0) * 256) / c.height;
+  tex.repeat.set(u1 - u0, vN - vS);
+  tex.offset.set(u0, vS);
+  const m = MATS.ground.clone();
+  m.map = tex;
+  m.userData.isTileOwned = true;
+  return m;
 }
+
+/* ---------------- helpers ---------------- */
 
 const ROAD_W: Record<string, number> = {
   motorway: 30, motorway_link: 16, trunk: 24, trunk_link: 14,
@@ -322,16 +421,17 @@ interface CityTile {
   signs: THREE.MeshStandardMaterial[];
 }
 
-function buildTile(els: OsmEl[], ix: number, iz: number): CityTile {
+function buildTile(els: SlimEl[], ix: number, iz: number): CityTile {
   const group = new THREE.Group();
   const colliders: Collider[] = [];
   const signs: THREE.MeshStandardMaterial[] = [];
   const x0 = ix * TILE, z0 = iz * TILE;
 
-  // Pavement ground for this tile (skipped where the hand-built park lawn sits)
+  // Ground for this tile: real satellite imagery (concrete fallback), skipped
+  // where the hand-built park lawn sits
   const tileHitsPark = x0 < PARK_MASK.maxX && x0 + TILE > PARK_MASK.minX && z0 < PARK_MASK.maxZ && z0 + TILE > PARK_MASK.minZ;
   if (!tileHitsPark) {
-    const slab = new THREE.Mesh(new THREE.PlaneGeometry(TILE, TILE), MATS.ground);
+    const slab = new THREE.Mesh(new THREE.PlaneGeometry(TILE, TILE), satGround(ix, iz));
     slab.rotation.x = -Math.PI / 2;
     slab.position.set(x0 + TILE / 2, 0.015, z0 + TILE / 2);
     slab.receiveShadow = true;
@@ -342,21 +442,23 @@ function buildTile(els: OsmEl[], ix: number, iz: number): CityTile {
   const roadMainGeos: THREE.BufferGeometry[] = [];
   const markGeos: THREE.BufferGeometry[] = [];
   const parkGeos: THREE.BufferGeometry[] = [];
+  const pillarGeos: THREE.BufferGeometry[] = [];
   const wallGeos: THREE.BufferGeometry[][] = [[], [], [], []];
-  const roofGeos: THREE.BufferGeometry[][] = [[], []];  const stallGeos: THREE.BufferGeometry[] = [];
+  const roofGeos: THREE.BufferGeometry[][] = [[], []];
+  const stallGeos: THREE.BufferGeometry[] = [];
   const named: { name: string; cx: number; cz: number; edge: [number, number, number, number]; h: number }[] = [];
 
   for (const el of els) {
-    const tags = el.tags ?? {};
+    const [t, id, g, tags] = el;
     const name = tags["name"];
 
     /* ---- named POI nodes: real shops & stalls with their real names ---- */
-    if (el.type === "node" && el.lat != null && el.lon != null && name) {
-      const [x, z] = toWorld(el.lat, el.lon);
+    if (t === "n" && name && g.length >= 2) {
+      const x = g[0], z = g[1];
       if (inMask(x, z)) continue;
-      const g = new THREE.BoxGeometry(3, 2.7, 3);
-      g.translate(x, 1.35, z);
-      stallGeos.push(g);
+      const bg = new THREE.BoxGeometry(3, 2.7, 3);
+      bg.translate(x, 1.35, z);
+      stallGeos.push(bg);
       colliders.push({ kind: "box", minX: x - 1.5, maxX: x + 1.5, minZ: z - 1.5, maxZ: z + 1.5, top: 2.7 });
       if (signs.length < 26) {
         const sign = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 1), makeSignMat(name));
@@ -369,28 +471,50 @@ function buildTile(els: OsmEl[], ix: number, iz: number): CityTile {
       continue;
     }
 
-    if (el.type !== "way" || !el.geometry || el.geometry.length < 2) continue;
+    if (t !== "w" || g.length < 4) continue;
     const pts: [number, number][] = [];
-    for (const p of el.geometry) {
-      if (!p) continue;
-      const [x, z] = toWorld(p.lat, p.lon);
+    for (let i = 0; i + 1 < g.length; i += 2) {
+      const x = g[i], z = g[i + 1];
       if (pts.length === 0 || Math.hypot(x - pts[pts.length - 1][0], z - pts[pts.length - 1][1]) > 0.5) pts.push([x, z]);
     }
     if (pts.length < 2) continue;
     const closed = pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 2;
 
-    /* ---- real roads ---- */
+    /* ---- real roads (exact OSM shapes: curves, roundabouts, flyovers) ---- */
     const hw = tags["highway"];
     if (hw) {
+      if (tags["tunnel"] === "yes" || tags["tunnel"] === "building_passage") continue; // underpasses stay walkable ground
       const w = ROAD_W[hw];
       if (w) {
         const outside = pts.some(([x, z]) => !inMask(x, z));
         if (outside) {
           const major = hw === "primary" || hw === "trunk" || hw === "motorway" || hw === "secondary";
-          const g = ribbonGeo(pts, w, 0.05);
-          if (g) (major ? roadMainGeos : roadGeos).push(g);
+          const bridge = tags["bridge"] === "yes" || tags["bridge"] === "viaduct";
+          const layerN = parseInt(tags["layer"] ?? "0", 10) || 0;
+          const deckY = bridge ? 5.6 + Math.max(0, layerN - 1) * 3.6 : 0.05;
+          const rg = ribbonGeo(pts, w, deckY);
+          if (rg) {
+            (bridge || major ? roadMainGeos : roadGeos).push(rg);
+            if (bridge && !closed) {
+              // flyover: concrete pillars down to the ground + walkable deck surface
+              let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+              for (let i = 1; i + 1 < pts.length; i += 3) {
+                const [px, pz] = pts[i];
+                const pg = new THREE.BoxGeometry(2.6, deckY, 2.6);
+                pg.translate(px, deckY / 2, pz);
+                pillarGeos.push(pg);
+                colliders.push({ kind: "box", minX: px - 1.3, maxX: px + 1.3, minZ: pz - 1.3, maxZ: pz + 1.3, top: deckY });
+              }
+              for (const [px, pz] of pts) {
+                minX = Math.min(minX, px); maxX = Math.max(maxX, px);
+                minZ = Math.min(minZ, pz); maxZ = Math.max(maxZ, pz);
+              }
+              // deck AABB is non-blocking (walk under it) but landable from above
+              colliders.push({ kind: "box", minX: minX - w / 2 - 1, maxX: maxX + w / 2 + 1, minZ: minZ - w / 2 - 1, maxZ: maxZ + w / 2 + 1, top: deckY, active: () => false });
+            }
+          }
           // broken white centre line on major real roads
-          if (major && closed === false) {
+          if (major && !bridge && closed === false) {
             for (let i = 0; i < pts.length - 1; i += 2) {
               const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
               const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz);
@@ -413,9 +537,9 @@ function buildTile(els: OsmEl[], ix: number, iz: number): CityTile {
       if (outside) {
         try {
           const shape = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z)));
-          const g = new THREE.ShapeGeometry(shape);
-          g.rotateX(-Math.PI / 2);
-          parkGeos.push(g);
+          const pg = new THREE.ShapeGeometry(shape);
+          pg.rotateX(-Math.PI / 2);
+          parkGeos.push(pg);
         } catch { /* malformed polygon */ }
       }
       continue;
@@ -430,18 +554,18 @@ function buildTile(els: OsmEl[], ix: number, iz: number): CityTile {
       try {
         const shapePts = pts.map(([x, z]) => new THREE.Vector2(x, -z));
         const shape = new THREE.Shape(shapePts);
-        const g = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
-        g.rotateX(-Math.PI / 2);
-        g.clearGroups();
-        const uv = g.attributes.uv as THREE.BufferAttribute | undefined;
+        const bg = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
+        bg.rotateX(-Math.PI / 2);
+        bg.clearGroups();
+        const uv = bg.attributes.uv as THREE.BufferAttribute | undefined;
         if (uv) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 0.075, uv.getY(i) * 0.075);
-        const variant = Math.abs(Math.round((el.id * 2654435761) % 2147483647)) % 4;
-        wallGeos[variant].push(g);
+        const variant = Math.abs(Math.round((id * 2654435761) % 2147483647)) % 4;
+        wallGeos[variant].push(bg);
         // flat concrete roof slab on top so flying players land on a clean surface
-        const rg = new THREE.ShapeGeometry(shape);
-        rg.rotateX(-Math.PI / 2);
-        rg.translate(0, h + 0.03, 0);
-        roofGeos[variant % 2].push(rg);
+        const rsl = new THREE.ShapeGeometry(shape);
+        rsl.rotateX(-Math.PI / 2);
+        rsl.translate(0, h + 0.03, 0);
+        roofGeos[variant % 2].push(rsl);
         let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
         for (const [x, z] of pts) {
           minX = Math.min(minX, x); maxX = Math.max(maxX, x);
@@ -485,28 +609,29 @@ function buildTile(els: OsmEl[], ix: number, iz: number): CityTile {
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     group.add(mesh);
-    geos.forEach((g) => g.dispose());
+    geos.forEach((gg) => gg.dispose());
   };
   addMerged(roadGeos, MATS.road);
   addMerged(roadMainGeos, MATS.roadMain);
   addMerged(markGeos, MATS.mark);
   addMerged(parkGeos, MATS.park);
   addMerged(stallGeos, MATS.stall);
+  addMerged(pillarGeos, MATS.pillar);
   for (let v = 0; v < 4; v++) addMerged(wallGeos[v], WALL_MATS[v], -0.02);
   for (let v = 0; v < 2; v++) addMerged(roofGeos[v], ROOF_MATS[v]);
 
   // real shop signboards on their real buildings
-  for (const n of named.slice(0, 26)) {
-    const [ax, az, bx, bz] = n.edge;
+  for (const nn of named.slice(0, 26)) {
+    const [ax, az, bx, bz] = nn.edge;
     const len = Math.hypot(bx - ax, bz - az);
     if (len < 4) continue;
     const mx = (ax + bx) / 2, mz = (az + bz) / 2;
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(len * 0.82, 26), Math.min(len * 0.16, 3.2)), makeSignMat(n.name));
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(len * 0.82, 26), Math.min(len * 0.16, 3.2)), makeSignMat(nn.name));
     (sign.material as THREE.MeshStandardMaterial).userData.isCitySign = true;
     signs.push(sign.material as THREE.MeshStandardMaterial);
     const dirX = -(bz - az) / len, dirZ = (bx - ax) / len;
-    const toC = Math.sign((n.cx - mx) * dirX + (n.cz - mz) * dirZ) || 1;
-    sign.position.set(mx + dirX * toC * -0.5, Math.min(n.h * 0.62, 8), mz + dirZ * toC * -0.5);
+    const toC = Math.sign((nn.cx - mx) * dirX + (nn.cz - mz) * dirZ) || 1;
+    sign.position.set(mx + dirX * toC * -0.5, Math.min(nn.h * 0.62, 8), mz + dirZ * toC * -0.5);
     sign.rotation.y = Math.atan2(dirX * toC, dirZ * toC);
     group.add(sign);
   }
@@ -519,7 +644,7 @@ function buildTile(els: OsmEl[], ix: number, iz: number): CityTile {
 export class CityManager {
   private tiles = new Map<string, CityTile>();
   private fetching = new Set<string>();
-  private buildQueue: { key: string; els: OsmEl[]; ix: number; iz: number }[] = [];
+  private buildQueue: { key: string; els: SlimEl[]; ix: number; iz: number }[] = [];
   private failedUntil = 0;
   private q: Collider[] = [];
   loading = false;
@@ -541,19 +666,21 @@ export class CityManager {
       const north = FRERE_HALL_LAT - (iz * TILE) / M_PER_DEG_LAT;
       const west = FRERE_HALL_LON + (ix * TILE) / M_PER_DEG_LON;
       const east = FRERE_HALL_LON + ((ix + 1) * TILE) / M_PER_DEG_LON;
-      let els: OsmEl[] | null = null;
+      let els: SlimEl[] | null = null;
       if (Date.now() > this.failedUntil) {
         const cached = await cacheGet(key);
         if (cached) els = cached;
         else {
           const json = await overpassFetch(south, west, north, east);
-          els = (json?.elements ?? []) as OsmEl[];
+          els = ((json?.elements ?? []) as OsmEl[])
+            .map((e) => toSlim(e))
+            .filter((e): e is SlimEl => !!e);
           cacheSet(key, els);
         }
       }
       if (els) this.buildQueue.push({ key, els, ix, iz });
     } catch {
-      this.failedUntil = Date.now() + 45000; // back off before retrying the network
+      this.failedUntil = Date.now() + 30000; // back off before retrying the network
     } finally {
       this.fetching.delete(key);
       this.loading = this.fetching.size > 0 || this.buildQueue.length > 0;
@@ -562,9 +689,9 @@ export class CityManager {
 
   /** Stream & build the real city around the player (call every frame). */
   update(px: number, pz: number) {
-    const R = this.mobile ? 2 : 2; // tiles radius kept in memory
+    const R = 2; // tiles radius kept in memory
     const cix = Math.floor(px / TILE), ciz = Math.floor(pz / TILE);
-    // queue nearest missing tiles first
+    // queue nearest missing tiles first — bundled core tiles build instantly
     const want: { ix: number; iz: number; d: number }[] = [];
     for (let dx = -R; dx <= R; dx++)
       for (let dz = -R; dz <= R; dz++) {
@@ -572,12 +699,14 @@ export class CityManager {
         const key = this.tileKey(ix, iz);
         if (this.tiles.has(key) || this.fetching.has(key)) continue;
         if (this.buildQueue.some((b) => b.key === key)) continue;
+        const core = CORE[ix + "_" + iz];
+        if (core) { this.buildQueue.push({ key, els: core, ix, iz }); continue; }
         want.push({ ix, iz, d: dx * dx + dz * dz });
       }
     want.sort((a, b) => a.d - b.d);
     while (this.fetching.size < 2 && want.length) {
-      const t = want.shift()!;
-      void this.loadTile(t.ix, t.iz);
+      const tt = want.shift()!;
+      void this.loadTile(tt.ix, tt.iz);
     }
     // build at most one tile per frame to keep the frame smooth
     if (this.buildQueue.length) {
@@ -600,9 +729,10 @@ export class CityManager {
           m.geometry?.dispose();
           const mats = Array.isArray(m.material) ? m.material : [m.material];
           for (const mm of mats) {
-            if ((mm as THREE.MeshStandardMaterial).userData?.isCitySign) {
-              (mm as THREE.MeshStandardMaterial).map?.dispose();
-            }
+            const u = (mm as THREE.MeshStandardMaterial).userData;
+            if (u?.isCitySign) (mm as THREE.MeshStandardMaterial).map?.dispose();
+            else if (u?.isTileOwned) (mm as THREE.MeshStandardMaterial).map?.dispose?.();
+            else continue; // shared material — keep it alive across tiles
             mm.dispose();
           }
         });
@@ -617,7 +747,7 @@ export class CityManager {
     return this.grid.query(x, z, r, this.q);
   }
 
-  /** Highest solid city surface at a point (roofs are climbable). */
+  /** Highest solid city surface at a point (roofs & flyover decks are climbable). */
   heightAt(x: number, z: number, curY: number, maxStepUp: number): number {
     let h = 0;
     for (const c of this.grid.query(x, z, 2.4, this.q)) {
