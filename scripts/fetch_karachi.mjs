@@ -1,8 +1,9 @@
 /**
- * Fetches the real Karachi city core from the OpenStreetMap Overpass API and
- * converts it into slim per-tile bundles that ship inside the app, so the city
- * appears INSTANTLY (no network needed for the core). Run on GitHub Actions:
+ * Fetches the real Karachi city core from OpenStreetMap and converts it into
+ * slim per-tile bundles that ship inside the app, so the city appears
+ * INSTANTLY (no network needed for the core). Run on GitHub Actions:
  *   node scripts/fetch_karachi.mjs
+ * Primary source: Overpass mirrors. Fallback: OSM API 0.6 (map call).
  * Output: project/src/three/karachiTiles.json  { "ix_iz": SlimEl[], ... }
  */
 import fs from "node:fs";
@@ -20,6 +21,9 @@ const ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
+  "https://overpass.osm.ch/api/interpreter",
+  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+  "https://overpass.osm.jp/api/interpreter",
 ];
 
 const TAGS = [
@@ -29,52 +33,24 @@ const TAGS = [
   "width", "lanes",
 ];
 
-const toWorld = (lat, lon) => [(lon - LON0) * M_LON, -(lat - LAT0) * M_LAT];
-
+const UA = "karachi-city-game/1.0 (GitHub Actions; contact: repo owner)";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function overpass(body, label, tries = 10) {
-  const q = `[out:json][timeout:180];(${body});out geom;`;
-  let lastErr = null;
-  for (let i = 0; i < tries; i++) {
-    const url = ENDPOINTS[i % ENDPOINTS.length];
-    const t0 = Date.now();
-    try {
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), 240000);
-      const r = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: "data=" + encodeURIComponent(q),
-        signal: ctl.signal,
-      });
-      clearTimeout(timer);
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const json = await r.json();
-      const n = json?.elements?.length ?? 0;
-      console.log(`  OK ${label} via ${new URL(url).host} in ${((Date.now() - t0) / 1000).toFixed(1)}s — ${n} elements`);
-      return json.elements;
-    } catch (e) {
-      lastErr = e;
-      console.log(`  FAIL ${label} try#${i + 1} ${new URL(url).host} after ${((Date.now() - t0) / 1000).toFixed(1)}s: ${e.message}`);
-      await sleep(12000 + i * 8000);
-    }
-  }
-  console.log(`  GIVING UP on ${label}: ${lastErr?.message}`);
-  return [];
-}
+const toWorld = (lat, lon) => [(lon - LON0) * M_LON, -(lat - LAT0) * M_LAT];
 
-function slim(el) {
+/* ---------------- raw element normalisation (shared) ---------------- */
+
+function slimRaw(type, id, nodes, tags) {
+  // nodes: array of [lat, lon] in order; tags: raw tag object
   const g = [];
-  if (el.type === "node") {
-    if (el.lat == null || el.lon == null) return null;
-    const [x, z] = toWorld(el.lat, el.lon);
+  if (type === "n") {
+    if (!nodes.length) return null;
+    const [x, z] = toWorld(nodes[0][0], nodes[0][1]);
     g.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
   } else {
-    if (!el.geometry) return null;
-    for (const p of el.geometry) {
-      if (!p) continue;
-      const [x, z] = toWorld(p.lat, p.lon);
+    for (const [la, lo] of nodes) {
+      if (la == null || lo == null) continue;
+      const [x, z] = toWorld(la, lo);
       const lx = Math.round(x * 10) / 10, lz = Math.round(z * 10) / 10;
       const n = g.length;
       if (n >= 2 && Math.abs(lx - g[n - 2]) < 0.4 && Math.abs(lz - g[n - 1]) < 0.4) continue;
@@ -83,64 +59,151 @@ function slim(el) {
     if (g.length < 4) return null;
   }
   const tg = {};
-  if (el.tags) for (const k of TAGS) if (el.tags[k] !== undefined) tg[k] = el.tags[k];
+  if (tags) for (const k of TAGS) if (tags[k] !== undefined) tg[k] = tags[k];
   if (!Object.keys(tg).length) return null;
-  return { t: el.type === "way" ? "w" : "n", i: el.id, g, tg };
+  return { t: type, i: id, g, tg };
+}
+
+async function fetchJSON(url, opt) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 300000);
+  try {
+    const r = await fetch(url, { ...opt, signal: ctl.signal, headers: { "User-Agent": UA, ...(opt.headers || {}) } });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ---------------- source 1: Overpass ---------------- */
+
+async function viaOverpass(bbox, body, tries) {
+  const q = `[out:json][timeout:180];(${body});out geom;`;
+  for (let i = 0; i < tries; i++) {
+    const url = ENDPOINTS[i % ENDPOINTS.length];
+    const t0 = Date.now();
+    try {
+      const json = await fetchJSON(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "data=" + encodeURIComponent(q),
+      });
+      const n = json?.elements?.length ?? 0;
+      console.log(`  OK overpass ${new URL(url).host} in ${((Date.now() - t0) / 1000).toFixed(1)}s — ${n} elements`);
+      return json.elements;
+    } catch (e) {
+      console.log(`  FAIL overpass try#${i + 1} ${new URL(url).host} after ${((Date.now() - t0) / 1000).toFixed(1)}s: ${e.message}`);
+      await sleep(8000 + i * 5000);
+    }
+  }
+  return null;
+}
+
+/* ---------------- source 2: OSM API 0.6 map call ---------------- */
+
+async function viaOsmApi(bbox) {
+  const url = `https://api.openstreetmap.org/api/0.6/map.json?bbox=${bboxApi}`;
+  for (let i = 0; i < 6; i++) {
+    const t0 = Date.now();
+    try {
+      const json = await fetchJSON(url, { method: "GET" });
+      console.log(`  OK osm-api in ${((Date.now() - t0) / 1000).toFixed(1)}s — ${json?.elements?.length ?? 0} elements`);
+      return json.elements;
+    } catch (e) {
+      console.log(`  FAIL osm-api try#${i + 1} after ${((Date.now() - t0) / 1000).toFixed(1)}s: ${e.message}`);
+      await sleep(15000 + i * 10000);
+    }
+  }
+  return null;
+}
+
+/** OSM API returns nodes & ways separately — assemble way geometry. */
+function assemble(elements, keepPred) {
+  const nodeById = new Map();
+  for (const el of elements) if (el.type === "node") nodeById.set(el.id, el);
+  const out = [];
+  for (const el of elements) {
+    if (!el.tags || !keepPred(el.tags)) continue;
+    if (el.type === "node") {
+      out.push(slimRaw("n", el.id, [[el.lat, el.lon]], el.tags));
+    } else if (el.type === "way") {
+      const pts = [];
+      let missing = false;
+      for (const nid of el.nodes ?? []) {
+        const nd = nodeById.get(nid);
+        if (!nd) { missing = true; break; }
+        pts.push([nd.lat, nd.lon]);
+      }
+      if (missing) continue; // clipped way at the bbox edge
+      out.push(slimRaw("w", el.id, pts, el.tags));
+    }
+  }
+  return out.filter(Boolean);
 }
 
 const main = async () => {
-  // One query over the whole ±1800 m area (Overpass handles this comfortably)
   const south = LAT0 - (I1 + 1) * TILE / M_LAT;
   const north = LAT0 - I0 * TILE / M_LAT;
   const west = LON0 + I0 * TILE / M_LON;
   const east = LON0 + (I1 + 1) * TILE / M_LON;
-  const bbox = `${south.toFixed(6)},${west.toFixed(6)},${north.toFixed(6)},${east.toFixed(6)}`;
-  console.log("bbox:", bbox);
+  const bboxOverpass = `${south.toFixed(6)},${west.toFixed(6)},${north.toFixed(6)},${east.toFixed(6)}`;
+  const bboxApi = `${west.toFixed(6)},${south.toFixed(6)},${east.toFixed(6)},${north.toFixed(6)}`;
+  console.log("bbox(s,w,n,e):", bboxOverpass);
 
   const all = [];
   const seen = new Set();
-  const collect = (els) => {
+  const collect = (list) => {
     let added = 0;
-    for (const el of els) {
-      const dk = el.type + "/" + el.id;
+    for (const s of list) {
+      const dk = s.t + "/" + s.i;
       if (seen.has(dk)) continue;
       seen.add(dk);
-      const s = slim(el);
-      if (s) { all.push(s); added++; }
+      all.push([s.t, s.i, s.g, s.tg]);
+      added++;
     }
     return added;
   };
 
-  // two focused queries: (1) buildings, (2) roads + named POIs + parks
-  const b1 = await overpass(
-    `way["building"](${bbox})`, "buildings"
-  );
-  const added1 = collect(b1);
-  console.log(`buildings collected: ${added1}`);
+  const isBld = (t) => t.building !== undefined;
+  const isRest = (t) =>
+    t.highway !== undefined || t.leisure !== undefined ||
+    (t.name !== undefined && (t.shop !== undefined || t.amenity !== undefined || t.tourism !== undefined));
 
-  await sleep(8000);
+  /* ---- buildings ---- */
+  const b1 = await viaOverpass(bboxOverpass, `way["building"](${bboxOverpass})`, 6);
+  if (b1) collect(b1.map((el) => slimRaw(el.type === "way" ? "w" : "n", el.id, el.geometry?.map((p) => [p?.lat, p?.lon]) ?? [[el.lat, el.lon]], el.tags)).filter(Boolean));
+  if (!b1) {
+    console.log("switching buildings to OSM API 0.6 fallback...");
+    const els = await viaOsmApi(bbox);
+    if (els) collect(assemble(els, isBld));
+  }
 
-  const b2 = await overpass(
-    `way["highway"](${bbox});` +
-    `node["shop"]["name"](${bbox});` +
-    `node["amenity"]["name"](${bbox});` +
-    `node["tourism"]["name"](${bbox});` +
-    `way["shop"]["name"](${bbox});` +
-    `way["amenity"]["name"](${bbox});` +
-    `way["tourism"]["name"](${bbox});` +
-    `way["leisure"](${bbox})`,
-    "roads+POIs"
-  );
-  const added2 = collect(b2);
-  console.log(`roads/POIs collected: ${added2}`);
+  /* ---- roads + POIs + parks ---- */
+  await sleep(5000);
+  const b2 = await viaOverpass(bboxOverpass,
+    `way["highway"](${bboxOverpass});` +
+    `node["shop"]["name"](${bboxOverpass});` +
+    `node["amenity"]["name"](${bboxOverpass});` +
+    `node["tourism"]["name"](${bboxOverpass});` +
+    `way["shop"]["name"](${bboxOverpass});` +
+    `way["amenity"]["name"](${bboxOverpass});` +
+    `way["tourism"]["name"](${bboxOverpass});` +
+    `way["leisure"](${bboxOverpass})`, 6);
+  if (b2) collect(b2.map((el) => slimRaw(el.type === "way" ? "w" : "n", el.id, el.geometry?.map((p) => [p?.lat, p?.lon]) ?? [[el.lat, el.lon]], el.tags)).filter(Boolean));
+  else {
+    console.log("roads via OSM API 0.6 fallback...");
+    const els = await viaOsmApi(bbox);
+    if (els) collect(assemble(els, isRest));
+  }
 
-  // split into the app's tile grid by the element's first world coordinate
+  /* ---- split into the app's tile grid by the first world coordinate ---- */
   const tiles = {};
   for (const s of all) {
-    const ix = Math.floor(s.g[0] / TILE), iz = Math.floor(s.g[1] / TILE);
+    const ix = Math.floor(s[2][0] / TILE), iz = Math.floor(s[2][1] / TILE);
     if (ix < I0 || ix > I1 || iz < I0 || iz > I1) continue;
     const key = ix + "_" + iz;
-    (tiles[key] ??= []).push([s.t, s.i, s.g, s.tg]);
+    (tiles[key] ??= []).push(s);
   }
   const out = "project/src/three/karachiTiles.json";
   fs.writeFileSync(out, JSON.stringify(tiles));
