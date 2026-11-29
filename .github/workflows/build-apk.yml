@@ -1,0 +1,56 @@
+name: build-apk
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/6581c0cb-gg]
+    paths: ["project/src/**", "project/package.json", "android/**", ".github/workflows/build-apk.yml"]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build web game bundle
+        working-directory: project
+        run: |
+          npm ci
+          npm run build
+      - name: Bundle game into the Android app
+        run: |
+          mkdir -p android/app/src/main/assets/www
+          cp project/dist/index.html android/app/src/main/assets/www/index.html
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Create signing keystore
+        run: |
+          keytool -genkeypair -v -keystore karachi.keystore -alias karachi \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass karachi2026 -keypass karachi2026 \
+            -dname "CN=Karachi City Walk, OU=Game, O=Karachi, L=Karachi, C=PK"
+      - name: Build signed release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+        env:
+          KS_PATH: ${{ github.workspace }}/karachi.keystore
+          KS_PASS: karachi2026
+          KS_ALIAS: karachi
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk Karachi-City.apk
+          gh release delete apk -y --cleanup-tag || true
+          gh release create apk Karachi-City.apk \
+            --title "Karachi City Walk — Android APK" \
+            --notes "Direct APK of the full 3D game with the REAL Karachi map bundled (7141+ buildings, 3317+ roads, real shops/parks/flyovers from OpenStreetMap) + live streaming & satellite imagery. Install: download, open, allow 'install unknown apps' once. Map data (c) OpenStreetMap contributors, imagery (c) Esri."
+          echo "APK size: $(du -h Karachi-City.apk | cut -f1)"
