@@ -4,9 +4,10 @@ import { buildHall, type Bounds } from "./hall";
 import { buildPark } from "./park";
 import { tex, type Collider, type Seat } from "./kit";
 import { createSky, buildOpenWorld, SUN_DIR, MOON_DIR, WORLD_LIMIT } from "./world";
+import { CityManager, ColliderGrid } from "./city";
 
 export type Action = "jump" | "crouch" | "clap" | "kick" | "punch" | "interact";
-export interface SimState { prompt: string | null; crouching: boolean; sitting: boolean; night: boolean; jet: boolean }
+export interface SimState { prompt: string | null; crouching: boolean; sitting: boolean; night: boolean; jet: boolean; cityLoading?: boolean }
 export interface SimOptions { onReady?: () => void; onState?: (s: SimState) => void }
 export interface SimApi {
   setMove: (x: number, y: number) => void;
@@ -89,7 +90,10 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   const seats: Seat[] = [];
   const hall = buildHall(scene, colliders, seats, mobile);
   const park = buildPark(scene, colliders, seats, mobile);
-  const openWorld = buildOpenWorld(scene, colliders);
+  const openWorld = buildOpenWorld(scene, colliders, false);
+  // The real Karachi city (live OpenStreetMap) streams in around the player with exact metre coordinates.
+  const cityGrid = new ColliderGrid();
+  const city = new CityManager(scene, cityGrid, mobile);
   // Fixed park-lamp lights (no reassignment while walking/flying — no exchanging).
   const lampPool = Array.from({ length: mobile ? 8 : 12 }, (_, i) => {
     const light = new THREE.PointLight(0xffd9a2, 0, 52, 2);
@@ -113,7 +117,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   let punchLeft = true;
   let sit: { seat: Seat; from: THREE.Vector3; w: number; leaving: boolean } | null = null;
   let nearSeat: Seat | null = null;
-  let last: SimState = { prompt: null, crouching: false, sitting: false, night: false, jet: false };
+  let last: SimState = { prompt: null, crouching: false, sitting: false, night: false, jet: false, cityLoading: false };
   let doorDir: 1 | -1 = 1;
   let doorHold = 0;
   let pushDoorW = 0;
@@ -126,12 +130,14 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
         h = Math.max(h, r[4]);
       }
     }
+    // Real city buildings are solid & their roofs are climbable/landable
+    h = Math.max(h, city.heightAt(x, z, curY, 2.6));
     return h;
   };
   const keys = new Set<string>();
 
   const resolve = (p: THREE.Vector3, py = 0) => {
-    for (let it = 0; it < 2; it++)
+    for (let it = 0; it < 2; it++) {
       for (const c of colliders) {
         // Real height logic: flying above a solid's top means no collision.
         if (c.top !== undefined && py >= c.top) continue;
@@ -152,6 +158,19 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
           if (m === l) p.x = c.minX - R; else if (m === r) p.x = c.maxX + R; else if (m === n) p.z = c.minZ - R; else p.z = c.maxZ + R;
         } else { const d = Math.sqrt(d2); p.x = nx + (dx / d) * R; p.z = nz + (dz / d) * R; }
       }
+      // Real streamed city buildings block movement just like every other solid.
+      for (const c of city.collidersNear(p.x, p.z, R + 2)) {
+        if (c.kind !== "box") continue;
+        if (c.top !== undefined && py >= c.top) continue;
+        const nx = clamp(p.x, c.minX, c.maxX), nz = clamp(p.z, c.minZ, c.maxZ);
+        const dx = p.x - nx, dz = p.z - nz, d2 = dx * dx + dz * dz;
+        if (d2 >= R * R) continue;
+        if (d2 < 1e-8) {
+          const l = p.x - c.minX, r = c.maxX - p.x, n = p.z - c.minZ, f = c.maxZ - p.z, m = Math.min(l, r, n, f);
+          if (m === l) p.x = c.minX - R; else if (m === r) p.x = c.maxX + R; else if (m === n) p.z = c.minZ - R; else p.z = c.maxZ + R;
+        } else { const d = Math.sqrt(d2); p.x = nx + (dx / d) * R; p.z = nz + (dz / d) * R; }
+      }
+    }
     p.x = clamp(p.x, -WORLD_LIMIT, WORLD_LIMIT);
     p.z = clamp(p.z, -WORLD_LIMIT, WORLD_LIMIT);
   };
@@ -331,13 +350,14 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     const locked = !jet && (!!sit || action?.name === "kick" || action?.name === "punch");
     let speed = 0;
     if (!locked && mag > 0.06) {
+      // Realistic human pace: walk ~10.8 km/h, sprint ~29.5 km/h (matches exact real-world metres)
       speed = jet
-        ? 48 * mag
+        ? 30 * mag
         : crouchW > 0.5
-          ? 4.0 * mag
+          ? 1.3 * mag
           : mag <= 0.84
-            ? 7.2 * (mag / 0.84)
-            : lerp(7.2, 16.8, (mag - 0.84) / 0.16);
+            ? 3.0 * (mag / 0.84)
+            : lerp(3.0, 8.2, (mag - 0.84) / 0.16);
     }
     // Gently pace forward walk right as hands push the heavy Frere Hall doors open so hands contact & push realistically
     const nearClosedDoor =
@@ -347,7 +367,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       Math.abs(pos.x - door.x) < 4.5 &&
       Math.abs(pos.z - door.z) < 4.2 &&
       door.t < 0.55;
-    if (nearClosedDoor && speed > 3.6) speed = lerp(3.6, speed, door.t / 0.55);
+    if (nearClosedDoor && speed > 1.6) speed = lerp(1.6, speed, door.t / 0.55);
     const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
     const dirX = mag ? (fx * iy - fz * ix) / mag : 0, dirZ = mag ? (fz * iy + fx * ix) / mag : 0;
     const rate = jet ? 2.3 : grounded ? (speed > 0.1 ? 9 : 12) : 2.5;
@@ -451,27 +471,27 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     const breath = Math.sin(t * 1.65);
     const idleShift = Math.sin(t * 0.58) * idleW * (1 - crouchW) * (1 - airW);
 
-    // Three smooth gait regimes calibrated to the tall figure: walk (<=7.2), run (7.2..12.6), sprint (12.6..16.8)
-    const runF = c01((spd - 7.2) / 5.4);
-    const sprintF = c01((spd - 12.2) / 4.6);
-    const baseC = lerp(lerp(lerp(4.75, 8.59, runF), 10.62, sprintF), 3.85, crouchW);
+    // Three smooth gait regimes at real-world pace: walk (<=3.0 m/s), run (3.0..5.5), sprint (5.5..8.2)
+    const runF = c01((spd - 3.0) / 2.5);
+    const sprintF = c01((spd - 5.3) / 2.9);
+    const baseC = lerp(lerp(lerp(1.65, 2.31, runF), 2.72, sprintF), 1.05, crouchW);
     // Scale stride length proportionally at low startup/braking speeds so 2*A === duty*C -> exact zero foot sliding!
-    const lowSpdScale = clamp(spd / 5.8, 0.24, 1);
+    const lowSpdScale = clamp(spd / 2.2, 0.24, 1);
     const C = baseC * lerp(1, lowSpdScale, 1 - runF);
     if (grounded && spd > 0.02) phase = (phase + (spd * dt) / C) % 1;
 
     const duty = lerp(lerp(0.58, 0.40, runF), 0.33, sprintF);
     const A = ((duty * C) / 2) * moveW;
-    const lift = lerp(lerp(0.62, 1.56, runF), 2.03, sprintF) * moveW;
-    const stopBrake = c01(-accel / 32) * moveW * (1 - airW);
+    const lift = lerp(lerp(0.24, 0.58, runF), 0.85, sprintF) * moveW;
+    const stopBrake = c01(-accel / 15) * moveW * (1 - airW);
 
-    const gaitBounce = -0.075 * Math.cos(phase * 2 * TAU) * lerp(1, 1.45, runF);
+    const gaitBounce = -0.032 * Math.cos(phase * 2 * TAU) * lerp(1, 1.45, runF);
     const drop =
-      moveW * (lerp(lerp(0.32, 0.48, runF), 0.56, sprintF) + gaitBounce) +
-      stopBrake * 0.13 +
-      crouchW * 1.5 +
-      land * 0.9 +
-      idleW * (0.029 + 0.009 * (1 + breath));
+      moveW * (lerp(lerp(0.14, 0.21, runF), 0.25, sprintF) + gaitBounce) +
+      stopBrake * 0.06 +
+      crouchW * 0.72 +
+      land * 0.45 +
+      idleW * (0.014 + 0.004 * (1 + breath));
     const hipH = HIP - drop;
 
     const sw = Math.cos(phase * TAU);
@@ -747,6 +767,8 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     sky.update(t, camera.position, day);
     park.update(t, day);
     openWorld.update(t);
+    // Stream the real Karachi map around the player (fetch → build → cache → dispose far tiles).
+    city.update(pos.x, pos.z);
     hall.winExt.emissive.setHex(0xffcf94);
     hall.winExt.emissiveIntensity = (1 - day) * 0.55;
     hall.tubeMaterial.emissiveIntensity = 0.04 + (1 - day) * 2.0;
@@ -786,8 +808,9 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       if (nearSeat) prompt = "Sit";
     }
     const isNight = dayTarget < 0.5;
-    if (prompt !== last.prompt || crouch !== last.crouching || !!sit !== last.sitting || isNight !== last.night || jet !== last.jet) {
-      last = { prompt, crouching: crouch, sitting: !!sit, night: isNight, jet };
+    const cityLoading = city.loading;
+    if (prompt !== last.prompt || crouch !== last.crouching || !!sit !== last.sitting || isNight !== last.night || jet !== last.jet || cityLoading !== last.cityLoading) {
+      last = { prompt, crouching: crouch, sitting: !!sit, night: isNight, jet, cityLoading };
       opts.onState?.(last);
     }
 

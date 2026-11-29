@@ -18,7 +18,7 @@ export default function Simulator() {
   const stickRef = useRef<HTMLDivElement>(null);
   const pointerId = useRef<number | null>(null);
   const [ready, setReady] = useState(false);
-  const [state, setState] = useState<SimState>({ prompt: null, crouching: false, sitting: false, night: false, jet: false });
+  const [state, setState] = useState<SimState>({ prompt: null, crouching: false, sitting: false, night: false, jet: false, cityLoading: false });
   const [knob, setKnob] = useState({ x: 0, y: 0, on: false });
   const [altitude, setAltitude] = useState({ value: 0, on: false });
   const [landscapeFallback, setLandscapeFallback] = useState(false);
@@ -117,6 +117,14 @@ export default function Simulator() {
   return (
     <div className={`relative h-dvh w-full touch-none select-none overflow-hidden bg-[#0b1420] text-white ${landscapeFallback ? "landscape-fallback" : ""} ${landscape ? "landscape-mode" : ""}`}>
       <div ref={hostRef} className="absolute inset-0" />
+
+      {/* real Karachi map streaming status */}
+      {state.cityLoading && (
+        <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-cyan-200/40 bg-black/55 px-4 py-1.5 text-[11px] font-semibold tracking-wide text-cyan-100 backdrop-blur-md md:top-5">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          REAL KARACHI STREAMING…
+        </div>
+      )}
 
       {/* contextual prompt: open / close / sit / stand */}
       {state.prompt && (

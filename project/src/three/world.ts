@@ -218,7 +218,7 @@ const CELL = 260; // enlarged block pitch so all double roads keep spacious bloc
 const DOUBLE_ROAD_W = 32;
 const GRID = 24; // ~12.9 km x 12.9 km world
 const EDGE = GRID * CELL + 170;
-export const WORLD_LIMIT = EDGE + 23;
+export const WORLD_LIMIT = 30000; // the real city streams wherever the player roams across Karachi
 
 const lineOffset = (i: number, phase: number) =>
   i === GRID ? 0 : Math.sin(i * 1.71 + phase) * 10 + Math.sin(i * 0.47 + phase) * 4;
@@ -297,7 +297,7 @@ function addWorldInstances(
   }
 }
 
-export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
+export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[], outer = true) {
   const r = rng(20261);
   const grass = mapped(
     tex(256, 256, (c, w, h) => speckle(c, w, h, "#4d8739", ["#3c7130", "#61a045", "#2e6126", "#79b255"], 5200, 4, 2)),
@@ -345,6 +345,7 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
 
   // road grid (terminating cleanly at the 4 uninterrupted perimeter roads around Frere Hall Park)
   for (let zi = 0; zi < hz.length; zi++) {
+    if (!outer && (zi < PARK_ZI_MIN || zi > PARK_ZI_MAX)) continue;
     const z = hz[zi];
     const width = halfZ[zi];
     const cuts: Array<[number, number]> = zi > PARK_ZI_MIN && zi < PARK_ZI_MAX
@@ -353,6 +354,7 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
     for (const [x1, x2] of freeRuns(-EDGE, EDGE, cuts)) road(x1, z - width / 2, x2, z + width / 2);
   }
   for (let xi = 0; xi < hx.length; xi++) {
+    if (!outer && (xi < PARK_XI_MIN || xi > PARK_XI_MAX)) continue;
     const x = hx[xi];
     const width = halfX[xi];
     const cuts: Array<[number, number]> = xi > PARK_XI_MIN && xi < PARK_XI_MAX
@@ -366,6 +368,7 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
   const dashes: WorldInstance[] = [];
   const m4 = new THREE.Matrix4();
   for (let zi = 0; zi < hz.length; zi++) {
+    if (!outer && (zi < PARK_ZI_MIN || zi > PARK_ZI_MAX)) continue;
     const z = hz[zi];
     const width = halfZ[zi];
     const horizontalCuts: Array<[number, number]> = hx.map((crossX, i) => [crossX - (halfX[i] / 2 + width / 2 + 3), crossX + (halfX[i] / 2 + width / 2 + 3)]);
@@ -380,6 +383,7 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
     }
   }
   for (let xi = 0; xi < hx.length; xi++) {
+    if (!outer && (xi < PARK_XI_MIN || xi > PARK_XI_MAX)) continue;
     const x = hx[xi];
     const width = halfX[xi];
     const verticalCuts: Array<[number, number]> = hz.map((crossZ, i) => [crossZ - (halfZ[i] / 2 + width / 2 + 3), crossZ + (halfZ[i] / 2 + width / 2 + 3)]);
@@ -404,8 +408,10 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
   const arrowGeo = new THREE.ShapeGeometry(arrowShape);
   for (let xi = 0; xi < hx.length; xi++) {
     if (xi % 4 !== 0) continue;
+    if (!outer && (xi < PARK_XI_MIN || xi > PARK_XI_MAX)) continue;
     for (let zi = 0; zi < hz.length; zi++) {
       if (zi % 4 !== 0) continue;
+      if (!outer && (zi < PARK_ZI_MIN || zi > PARK_ZI_MAX)) continue;
       if (xi >= PARK_XI_MIN && xi <= PARK_XI_MAX && zi >= PARK_ZI_MIN && zi <= PARK_ZI_MAX) continue;
       const x = hx[xi], z = hz[zi], widthX = halfX[xi], widthZ = halfZ[zi];
       // Four approaches: five broad bars across each carriageway (no medians, full width).
@@ -441,6 +447,7 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
   const drainForHorizontal = (x: number, z: number) => B.box(drainMat, 1.35, 0.045, 0.56, x, 0.182, z);
   const drainForVertical = (x: number, z: number) => B.box(drainMat, 0.56, 0.045, 1.35, x, 0.182, z);
   for (let zi = 0; zi < hz.length; zi++) {
+    if (!outer && (zi < PARK_ZI_MIN || zi > PARK_ZI_MAX)) continue;
     const z = hz[zi], width = halfZ[zi];
     const cutRow = zi > PARK_ZI_MIN && zi < PARK_ZI_MAX;
     for (const side of [-1, 1]) {
@@ -453,6 +460,7 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
     }
   }
   for (let xi = 0; xi < hx.length; xi++) {
+    if (!outer && (xi < PARK_XI_MIN || xi > PARK_XI_MAX)) continue;
     const x = hx[xi], width = halfX[xi];
     const cutCol = xi > PARK_XI_MIN && xi < PARK_XI_MAX;
     for (const side of [-1, 1]) {
@@ -535,7 +543,9 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
   const localM = new THREE.Matrix4();
 
   for (let xi = 0; xi < hx.length; xi++) {
+    if (!outer && (xi < PARK_XI_MIN || xi > PARK_XI_MAX)) continue;
     for (let zi = 0; zi < hz.length; zi++) {
+      if (!outer && (zi < PARK_ZI_MIN || zi > PARK_ZI_MAX)) continue;
       // Skip only the interior of Frere Hall Park; all perimeter intersections & T-junctions keep 4-corner signals.
       if (xi > PARK_XI_MIN && xi < PARK_XI_MAX && zi > PARK_ZI_MIN && zi < PARK_ZI_MAX) continue;
       const x = hx[xi], z = hz[zi], wx = halfX[xi], wz = halfZ[zi];
@@ -612,8 +622,8 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
   const plots: WorldInstance[] = [];
   const col = new THREE.Color();
   const tones = [0x8a7a4e, 0x9c8a5c, 0x7d7450, 0xa8955f, 0x6f7c48, 0xb0a072];
-  for (let kx = -GRID; kx < GRID; kx++) {
-    for (let kz = -GRID; kz < GRID; kz++) {
+  for (let kx = -GRID; kx < GRID && outer; kx++) {
+    for (let kz = -GRID; kz < GRID && outer; kz++) {
       const ix = kx + GRID;
       const iz = kz + GRID;
       // Zero empty plots and zero random local lanes inside the rectangular Frere Hall Park.
@@ -648,13 +658,15 @@ export function buildOpenWorld(scene: THREE.Scene, colliders: Collider[]) {
   addWorldInstances(scene, plotG, new THREE.MeshStandardMaterial({ roughness: 1 }), plots, 900, false, true);
   // Trees removed across the entire map as requested.
 
-  /* ---------- boundary walls at the map edges ---------- */
+  /* ---------- boundary walls at the map edges (only in the legacy grid mode) ---------- */
   const wallM = mapped(tex(256, 256, (c, w, h) => speckle(c, w, h, "#c9bda2", ["#b3a68b", "#d8cdb4"], 3000, 6, 15)), 0.92);
   const W = EDGE + 26;
-  B.box(wallM, W * 2, 13, 3, 0, 6.5, -W, 0, 10);
-  B.box(wallM, W * 2, 13, 3, 0, 6.5, W, 0, 10);
-  B.box(wallM, 3, 13, W * 2, -W, 6.5, 0, 0, 10);
-  B.box(wallM, 3, 13, W * 2, W, 6.5, 0, 0, 10);
+  if (outer) {
+    B.box(wallM, W * 2, 13, 3, 0, 6.5, -W, 0, 10);
+    B.box(wallM, W * 2, 13, 3, 0, 6.5, W, 0, 10);
+    B.box(wallM, 3, 13, W * 2, -W, 6.5, 0, 0, 10);
+    B.box(wallM, 3, 13, W * 2, W, 6.5, 0, 0, 10);
+  }
   for (const s of [-1, 1]) {
     colliders.push(boxCol(0, s * W, W * 2, 4, undefined, 13));
     colliders.push(boxCol(s * W, 0, 4, W * 2, undefined, 13));
