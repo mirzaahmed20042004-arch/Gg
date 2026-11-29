@@ -126,6 +126,11 @@ export default function Simulator() {
         </div>
       )}
 
+      {/* data attribution (required by OSM/Esri licenses) */}
+      <div className="pointer-events-none absolute bottom-1 left-2 z-20 text-[9px] leading-tight text-white/45">
+        Map © OpenStreetMap contributors · Imagery © Esri
+      </div>
+
       {/* contextual prompt: open / close / sit / stand */}
       {state.prompt && (
         <button
