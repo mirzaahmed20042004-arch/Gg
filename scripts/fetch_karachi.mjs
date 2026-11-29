@@ -24,10 +24,10 @@ const OVERPASS = [
 ];
 
 const TAGS = [
-  "name", "building", "highway", "leisure", "shop", "amenity", "tourism",
-  "craft", "office", "landuse", "natural", "waterway", "man_made", "sport",
+  "name", "name:ur", "building", "highway", "leisure", "shop", "amenity", "tourism",
+  "craft", "office", "landuse", "natural", "waterway", "water", "man_made", "sport",
   "religion", "building:levels", "height", "bridge", "tunnel", "layer",
-  "width", "lanes",
+  "width", "lanes", "surface",
 ];
 
 const UA = "karachi-city-game/1.0 (open source game; GitHub Actions)";
@@ -78,6 +78,7 @@ async function fetchJSON(url, opt) {
 const isBld = (t) => t.building !== undefined;
 const isRest = (t) =>
   t.highway !== undefined || t.leisure !== undefined ||
+  t.natural !== undefined || t.waterway !== undefined ||
   (t.name !== undefined && (t.shop !== undefined || t.amenity !== undefined || t.tourism !== undefined));
 
 /** OSM API returns nodes & ways separately — assemble way geometry. */
