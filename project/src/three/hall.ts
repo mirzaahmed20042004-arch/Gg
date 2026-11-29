@@ -390,7 +390,7 @@ export function buildHall(scene: THREE.Scene, colliders: Collider[], seats: Seat
     return pivot;
   };
   const door: Door = { left: makeLeaf(1), right: makeLeaf(-1), open: false, t: 0, x: 0, z: -55 };
-  colliders.push(boxCol(0, -55, 9, 1.4, () => door.t < 0.55, 10.5));
+  colliders.push(boxCol(0, -55, 9, 1.4, () => Math.abs(door.t) < 0.42, 10.5));
   const tymp = new THREE.Mesh(archPanel(9, 0, 4.5), new THREE.MeshStandardMaterial({ color: 0x20363a, roughness: 0.25, metalness: 0.3, side: THREE.DoubleSide }));
   tymp.position.set(0, 10.3, -55);
   scene.add(tymp);

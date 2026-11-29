@@ -25,8 +25,8 @@ const damp = (a: number, b: number, rate: number, dt: number) => a + (b - a) * (
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const inBox = (b: Bounds, x: number, z: number, m = 0) => x > b.minX - m && x < b.maxX + m && z > b.minZ - m && z < b.maxZ + m;
 
-const { L1, L2, HIP, ANK } = RIG_METRICS;
-const R = 1.15, TAU = Math.PI * 2;
+const { L1, L2, HIP, ANK, TOE_Y, TOE_Z, SOLE_THICK, HEEL_BACK_Z, HIP_X } = RIG_METRICS;
+const R = 1.12, TAU = Math.PI * 2;
 const DUR = { clap: 1.9, kick: 0.95, punch: 0.6 };
 
 export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimApi {
@@ -114,6 +114,9 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   let sit: { seat: Seat; from: THREE.Vector3; w: number; leaving: boolean } | null = null;
   let nearSeat: Seat | null = null;
   let last: SimState = { prompt: null, crouching: false, sitting: false, night: false, jet: false };
+  let doorDir: 1 | -1 = 1;
+  let doorHold = 0;
+  let pushDoorW = 0;
   const move = { x: 0, y: 0 };
   const allHeights = [...hall.heights, ...park.roofs];
   const heightAt = (x: number, z: number, curY = y) => {
@@ -153,22 +156,45 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     p.z = clamp(p.z, -WORLD_LIMIT, WORLD_LIMIT);
   };
 
+  /** Find a clean, unobstructed stand-up spot right in front/side of a chair or bench. */
+  const findStandSpot = (s: Seat) => {
+    const fwX = Math.sin(s.yaw), fwZ = Math.cos(s.yaw);
+    const rtX = Math.cos(s.yaw), rtZ = -Math.sin(s.yaw);
+    const candidates: [number, number][] = [
+      [s.x + fwX * 2.0, s.z + fwZ * 2.0],
+      [s.x + rtX * 2.2 + fwX * 0.6, s.z + rtZ * 2.2 + fwZ * 0.6],
+      [s.x - rtX * 2.2 + fwX * 0.6, s.z - rtZ * 2.2 + fwZ * 0.6],
+      [s.x - fwX * 2.1, s.z - fwZ * 2.1],
+    ];
+    const baseFloor = Math.max(0, s.y - 1.74);
+    for (const [cx, cz] of candidates) {
+      const test = new THREE.Vector3(cx, 0, cz);
+      resolve(test, baseFloor);
+      if (Math.hypot(test.x - cx, test.z - cz) < 0.32) return test;
+    }
+    const fallback = new THREE.Vector3(s.x + fwX * 1.85, 0, s.z + fwZ * 1.85);
+    resolve(fallback, baseFloor);
+    return fallback;
+  };
+
   /* ---------- actions ---------- */
   const act = (a: Action) => {
     if (jet && a !== "interact") return;
     if (a === "interact") {
-      if (sit) { if (!sit.leaving && sit.w >= 1) sit.leaving = true; }
-      else if (last.prompt === "Open door" || last.prompt === "Close door") {
-        if (door.open && Math.abs(pos.x) < 5.5 && Math.abs(pos.z - door.z) < 3.2) return; // standing in the doorway
-        door.open = !door.open;
+      if (sit) {
+        if (!sit.leaving && sit.w >= 0.85) {
+          sit.from.copy(findStandSpot(sit.seat));
+          sit.leaving = true;
+        }
       } else if (nearSeat && grounded) {
         sit = { seat: nearSeat, from: pos.clone(), w: 0, leaving: false };
         crouch = false; action = null; vel.set(0, 0, 0);
+        y = Math.max(0, nearSeat.y - 1.73);
       }
     } else if (a === "jump") {
       if (jet) return;
       if (sit) act("interact");
-      else if (grounded) { vy = 21; grounded = false; crouch = false; }
+      else if (grounded) { vy = 23.4; grounded = false; crouch = false; }
     } else if (a === "crouch") { if (!sit && grounded) crouch = !crouch; }
     else if (!action && (!sit || a === "clap") && grounded) {
       action = { name: a, t: 0 };
@@ -222,8 +248,8 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   window.addEventListener("keyup", onKeyUp);
   window.addEventListener("blur", onBlur);
 
-  let camYaw = 0, camPitch = 0.24, camR = mobile ? 23 : 20, camDist = camR, lastDrag = -9;
-  const camTarget = new THREE.Vector3(pos.x, 4.3, pos.z);
+  let camYaw = 0, camPitch = 0.23, camR = mobile ? 25.5 : 22.0, camDist = camR, lastDrag = -9;
+  const camTarget = new THREE.Vector3(pos.x, 5.2, pos.z);
   const ptrs = new Map<number, { x: number; y: number }>();
   let pinch = 0;
   const onDown = (e: PointerEvent) => {
@@ -306,13 +332,22 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     let speed = 0;
     if (!locked && mag > 0.06) {
       speed = jet
-        ? 46 * mag
+        ? 48 * mag
         : crouchW > 0.5
-          ? 3.4 * mag
+          ? 4.0 * mag
           : mag <= 0.84
-            ? 6.2 * (mag / 0.84)
-            : lerp(6.2, 14.6, (mag - 0.84) / 0.16);
+            ? 7.2 * (mag / 0.84)
+            : lerp(7.2, 16.8, (mag - 0.84) / 0.16);
     }
+    // Gently pace forward walk right as hands push the heavy Frere Hall doors open so hands contact & push realistically
+    const nearClosedDoor =
+      !jet &&
+      !sit &&
+      y < 6 &&
+      Math.abs(pos.x - door.x) < 4.5 &&
+      Math.abs(pos.z - door.z) < 4.2 &&
+      door.t < 0.55;
+    if (nearClosedDoor && speed > 3.6) speed = lerp(3.6, speed, door.t / 0.55);
     const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
     const dirX = mag ? (fx * iy - fz * ix) / mag : 0, dirZ = mag ? (fz * iy + fx * ix) / mag : 0;
     const rate = jet ? 2.3 : grounded ? (speed > 0.1 ? 9 : 12) : 2.5;
@@ -337,7 +372,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
         pos.x = clamp(pos.x + vel.x * dt, -WORLD_LIMIT, WORLD_LIMIT);
         pos.z = clamp(pos.z + vel.z * dt, -WORLD_LIMIT, WORLD_LIMIT);
         const insideHall = inBox(hall.interior, pos.x, pos.z) && y < 1.86 + hall.interior.ceil;
-        const maxFlyY = insideHall ? 1.86 + hall.interior.ceil - 5.2 : 1800;
+        const maxFlyY = insideHall ? 1.86 + hall.interior.ceil - 8.3 : 1800;
         y = clamp(y + vy * dt, heightAt(pos.x, pos.z, y), maxFlyY);
         resolve(pos, y);
       } else {
@@ -355,10 +390,20 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
           resolve(pos, y);
           if (Math.abs(pos.z - oldZ) < Math.abs(vel.z * subDt) * 0.18) vel.z = 0;
         }
-        // Smoothly open the main hall doors if the player walks directly into the doorway.
-        if (!door.open && speed > 0.8 && y < 6 && Math.abs(pos.x - door.x) < 3.8 && Math.abs(pos.z - door.z) < 3.2) {
-          door.open = true;
-        }
+      }
+    }
+
+    // Automatic Frere Hall door logic: opens when approaching/touching from either side, closes automatically once clear!
+    const inDoorTrigger = !sit && y < 8 && Math.abs(pos.x - door.x) < 4.6 && Math.abs(pos.z - door.z) < 4.6;
+    if (inDoorTrigger) {
+      if (!door.open && door.t < 0.08) doorDir = pos.z >= door.z ? 1 : -1;
+      door.open = true;
+      doorHold = 0.85;
+    } else if (door.open) {
+      const clearOfDoor = Math.abs(pos.x - door.x) > 5.2 || Math.abs(pos.z - door.z) > 5.8 || y > 9;
+      if (clearOfDoor) {
+        doorHold -= dt;
+        if (doorHold <= 0) door.open = false;
       }
     }
     const gy = heightAt(pos.x, pos.z, y);
@@ -367,7 +412,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     } else if (!grounded) {
       vy = Math.max(-55, vy - 58 * dt);
       y += vy * dt;
-      const ceilY = inBox(hall.interior, pos.x, pos.z) && y < 1.86 + hall.interior.ceil ? 1.86 + hall.interior.ceil - 5.2 : Infinity;
+      const ceilY = inBox(hall.interior, pos.x, pos.z) && y < 1.86 + hall.interior.ceil ? 1.86 + hall.interior.ceil - 8.3 : Infinity;
       if (y > ceilY) { y = ceilY; if (vy > 0) vy = 0; }
       if (y <= gy) { land = Math.min(1, -vy / 24); y = gy; vy = 0; grounded = true; }
     } else {
@@ -380,11 +425,23 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
 
     /* ---- sitting ---- */
     if (sit) {
-      sit.w = c01(sit.w + ((sit.leaving ? -1 : 1) * dt) / 0.55);
+      sit.w = c01(sit.w + ((sit.leaving ? -1 : 1) * dt) / 0.52);
       const k = sm(0, 1, sit.w);
-      pos.x = lerp(sit.from.x, sit.seat.x, k); pos.z = lerp(sit.from.z, sit.seat.z, k);
-      if (!sit.leaving) { facing += wrap(sit.seat.yaw - facing) * (1 - Math.exp(-10 * dt)); if (mag > 0.6 && sit.w >= 1) sit.leaving = true; }
-      else if (sit.w <= 0) { sit = null; resolve(pos, y); }
+      pos.x = lerp(sit.from.x, sit.seat.x, k);
+      pos.z = lerp(sit.from.z, sit.seat.z, k);
+      const seatFloorY = Math.max(0, sit.seat.y - 1.73);
+      y = damp(y, seatFloorY, 14, dt);
+      if (!sit.leaving) {
+        facing += wrap(sit.seat.yaw - facing) * (1 - Math.exp(-10 * dt));
+        if (mag > 0.62 && sit.w >= 0.95) {
+          sit.from.copy(findStandSpot(sit.seat));
+          sit.leaving = true;
+        }
+      } else if (sit.w <= 0) {
+        sit = null;
+        resolve(pos, y);
+        y = heightAt(pos.x, pos.z, y + 0.5);
+      }
     }
 
     /* ---- locomotion pose (54-bone realistic female humanoid biomechanics + exact heel-to-toe IK) ---- */
@@ -394,34 +451,34 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     const breath = Math.sin(t * 1.65);
     const idleShift = Math.sin(t * 0.58) * idleW * (1 - crouchW) * (1 - airW);
 
-    // Three smooth gait regimes: walk (<=6.2), run (6.2..11), sprint (11..14.6)
-    const runF = c01((spd - 6.2) / 4.8);
-    const sprintF = c01((spd - 10.6) / 4.0);
-    const baseC = lerp(lerp(lerp(3.55, 6.45, runF), 7.95, sprintF), 3.0, crouchW);
+    // Three smooth gait regimes calibrated to the tall figure: walk (<=7.2), run (7.2..12.6), sprint (12.6..16.8)
+    const runF = c01((spd - 7.2) / 5.4);
+    const sprintF = c01((spd - 12.2) / 4.6);
+    const baseC = lerp(lerp(lerp(4.75, 8.59, runF), 10.62, sprintF), 3.85, crouchW);
     // Scale stride length proportionally at low startup/braking speeds so 2*A === duty*C -> exact zero foot sliding!
-    const lowSpdScale = clamp(spd / 5.0, 0.24, 1);
+    const lowSpdScale = clamp(spd / 5.8, 0.24, 1);
     const C = baseC * lerp(1, lowSpdScale, 1 - runF);
     if (grounded && spd > 0.02) phase = (phase + (spd * dt) / C) % 1;
 
     const duty = lerp(lerp(0.58, 0.40, runF), 0.33, sprintF);
     const A = ((duty * C) / 2) * moveW;
-    const lift = lerp(lerp(0.46, 1.18, runF), 1.52, sprintF) * moveW;
-    const stopBrake = c01(-accel / 30) * moveW * (1 - airW);
+    const lift = lerp(lerp(0.62, 1.56, runF), 2.03, sprintF) * moveW;
+    const stopBrake = c01(-accel / 32) * moveW * (1 - airW);
 
-    const gaitBounce = -0.055 * Math.cos(phase * 2 * TAU) * lerp(1, 1.45, runF);
+    const gaitBounce = -0.075 * Math.cos(phase * 2 * TAU) * lerp(1, 1.45, runF);
     const drop =
-      moveW * (lerp(lerp(0.24, 0.36, runF), 0.42, sprintF) + gaitBounce) +
-      stopBrake * 0.10 +
-      crouchW * 1.12 +
-      land * 0.68 +
-      idleW * (0.022 + 0.007 * (1 + breath));
+      moveW * (lerp(lerp(0.32, 0.48, runF), 0.56, sprintF) + gaitBounce) +
+      stopBrake * 0.13 +
+      crouchW * 1.5 +
+      land * 0.9 +
+      idleW * (0.029 + 0.009 * (1 + breath));
     const hipH = HIP - drop;
 
     const sw = Math.cos(phase * TAU);
     const sway = Math.sin((phase - duty * 0.5 + 0.25) * TAU) * moveW;
     const hipRoll = 0.046 * sway + 0.026 * idleShift;
     const hipYaw = -0.085 * sw * moveW * lerp(1, 1.25, runF);
-    rig.hips.position.set(0.085 * sway + 0.045 * idleShift, hipH, 0);
+    rig.hips.position.set(0.1 * sway + 0.052 * idleShift, hipH, 0);
     rig.hips.rotation.set(0, hipYaw, hipRoll);
 
     // Exact heel-strike -> flat -> toe-off foot solver: [zOffset, ankleHeight, anklePitch, toePitch]
@@ -434,37 +491,37 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
         const pitch = 0.48 * pushOff - 0.26 * heelIn;
         const fy =
           pitch >= 0
-            ? 0.08 + 0.26 * Math.cos(pitch) + 0.20 * Math.sin(pitch)
-            : ANK * Math.cos(pitch) - 0.18 * Math.sin(pitch);
+            ? SOLE_THICK + -TOE_Y * Math.cos(pitch) + TOE_Z * Math.sin(pitch)
+            : ANK * Math.cos(pitch) + HEEL_BACK_Z * Math.sin(pitch);
         return [A * (1 - 2 * s), fy, pitch, -pitch * (pitch > 0 ? 1 : 0.35)];
       }
       const s = (p - duty) / (1 - duty);
       const e = s * s * (3 - 2 * s);
       const swingArc = Math.sin(Math.PI * s) * (1 - 0.16 * s);
       const pitch = moveW * (0.46 * (1 - sm(0, 0.36, s)) - 0.26 * sm(0.66, 1.0, s));
-      const fy = ANK + lift * swingArc + 0.12 * moveW * (1 - sm(0, 0.4, s));
+      const fy = ANK + lift * swingArc + 0.14 * moveW * (1 - sm(0, 0.4, s));
       const toeP = moveW * (-0.38 * (1 - sm(0, 0.32, s)) + 0.14 * sm(0.65, 1.0, s));
       return [A * (2 * e - 1), fy, pitch, toeP];
     };
 
-    const up = c01(vy / 42 + 0.5);
+    const up = c01(vy / 44 + 0.5);
     const legs: [THREE.Group, THREE.Group, THREE.Group, THREE.Group, number, number][] = [
       [rig.hipL, rig.kneeL, rig.ankleL, rig.toeL, phase, 1],
       [rig.hipR, rig.kneeR, rig.ankleR, rig.toeR, phase + 0.5, -1],
     ];
     for (const [h, kn, an, toe, p, side] of legs) {
       const [z0, fy, pitch, toeP] = foot(p);
-      const hipSideY = hipH + side * 0.32 * Math.sin(hipRoll);
-      const hipYawZ = -side * 0.32 * Math.sin(hipYaw);
-      const legSplay = side * (0.024 + crouchW * 0.11);
-      const airFz = side * 0.34 - 0.12 * (1 - up);
-      const airDown = 2.26 - 0.36 * up;
+      const hipSideY = hipH + side * HIP_X * Math.sin(hipRoll);
+      const hipYawZ = -side * HIP_X * Math.sin(hipYaw);
+      const legSplay = side * (0.022 + crouchW * 0.11);
+      const airFz = side * 0.42 - 0.14 * (1 - up);
+      const airDown = 3.04 - 0.48 * up;
       const airPitch = lerp(0.42, -0.12, 1 - up);
       legIK(
         h,
         kn,
         an,
-        lerp(z0 - hipYawZ + crouchW * 0.16, airFz, airW),
+        lerp(z0 - hipYawZ + crouchW * 0.2, airFz, airW),
         lerp(hipSideY - fy, airDown, airW),
         lerp(pitch, airPitch, airW),
         -hipRoll + legSplay,
@@ -530,6 +587,39 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     X.spreadL = X.spreadR = clamp(0.08 + airW * 0.28 + land * 0.22, 0.04, 0.45);
     X.energyPulse = 0.5 + 0.5 * Math.sin(t * (2.2 + runF * 2.4));
 
+    // Two-handed automatic door-push gesture when pushing through Frere Hall's double doors
+    const toDoorZ = door.z - pos.z;
+    const facingDoor = Math.sin(facing) * (door.x - pos.x) + Math.cos(facing) * toDoorZ > 0.2;
+    const wantPush =
+      !jet &&
+      !sit &&
+      grounded &&
+      y < 6 &&
+      Math.abs(pos.x - door.x) < 4.4 &&
+      Math.abs(toDoorZ) < 4.4 &&
+      facingDoor &&
+      door.open &&
+      door.t < 0.88;
+    pushDoorW = damp(pushDoorW, wantPush ? sm(0, 0.22, 1 - door.t) : 0, 12, dt);
+    if (pushDoorW > 0.01) {
+      const ext = sm(0, 0.75, door.t);
+      rig.spine.rotation.x += 0.08 * pushDoorW;
+      rig.chest.rotation.x += 0.1 * pushDoorW;
+      for (const s of [1, -1] as const) {
+        const sh = s > 0 ? rig.shoulderL : rig.shoulderR;
+        const el = s > 0 ? rig.elbowL : rig.elbowR;
+        const wr = s > 0 ? rig.wristL : rig.wristR;
+        sh.rotation.x = lerp(sh.rotation.x, -1.28 - 0.28 * ext, pushDoorW);
+        sh.rotation.y = lerp(sh.rotation.y, -s * (0.18 - 0.12 * ext), pushDoorW);
+        sh.rotation.z = lerp(sh.rotation.z, s * (0.12 + 0.14 * ext), pushDoorW);
+        el.rotation.x = lerp(el.rotation.x, -0.78 + 0.52 * ext, pushDoorW);
+        wr.rotation.x = lerp(wr.rotation.x, 0.55, pushDoorW);
+      }
+      X.curlL = lerp(X.curlL, 0.07, pushDoorW);
+      X.curlR = lerp(X.curlR, 0.07, pushDoorW);
+      X.spreadL = X.spreadR = lerp(X.spreadL, 0.38, pushDoorW);
+    }
+
     if (jet) {
       // Streamlined cybernetic flight pose: arms swept cleanly forward/alongside, spine extended, toes pointed.
       rig.hips.rotation.set(0.14, 0, 0);
@@ -558,24 +648,28 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       X.energyPulse = 0.85 + 0.15 * Math.sin(t * 6);
     }
 
-    /* ---- sit pose ---- */
+    /* ---- sit pose (calibrated to the seat's local height above the floor so benches & library chairs align 100%!) ---- */
     if (sit) {
       snap();
-      rig.hips.position.set(0, sit.seat.y + 0.34, 0);
+      const localSeatY = clamp(sit.seat.y - y, 1.2, 2.5);
+      rig.hips.position.set(0, localSeatY + 0.38, -0.18);
       rig.hips.rotation.set(0, 0, 0);
       rig.spine.rotation.set(-0.04, 0, 0);
       rig.chest.rotation.set(-0.03 + 0.012 * breath, 0, 0);
-      rig.neck.rotation.set(0.02, Math.sin(t * 0.4) * 0.10, 0);
+      rig.neck.rotation.set(0.02, Math.sin(t * 0.4) * 0.1, 0);
       rig.head.rotation.set(0.03, Math.sin(t * 0.4) * 0.16, 0);
+      // Solve exact seated thigh/knee angles so boot soles rest flush on the floor in front of the seat!
+      const thighPitch = -Math.acos(clamp((localSeatY + 0.38 - (L2 + ANK)) / L1, -0.98, 0.98));
+      const kneeBend = -thighPitch;
       for (const [h, kn, an, toe, , side] of legs) {
-        h.rotation.set(-1.50, 0, side * 0.06);
-        kn.rotation.x = 1.50;
-        an.rotation.x = 0;
+        h.rotation.set(thighPitch, 0, side * 0.055);
+        kn.rotation.x = kneeBend;
+        an.rotation.set(0, 0, -side * 0.055);
         toe.rotation.x = 0;
       }
-      rig.shoulderL.rotation.set(-0.38, 0, 0.11);
-      rig.shoulderR.rotation.set(-0.38, 0, -0.11);
-      rig.elbowL.rotation.x = rig.elbowR.rotation.x = -0.82;
+      rig.shoulderL.rotation.set(-0.36, 0, 0.11);
+      rig.shoulderR.rotation.set(-0.36, 0, -0.11);
+      rig.elbowL.rotation.x = rig.elbowR.rotation.x = -0.84;
       rig.wristL.rotation.set(-0.08, 0, 0.06);
       rig.wristR.rotation.set(-0.08, 0, -0.06);
       X.curlL = X.curlR = 0.32;
@@ -644,9 +738,9 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     if (blink > 0) { blink -= dt; X.eyeClose = Math.sin(Math.PI * c01(1 - blink / 0.18)); }
     applyExtras(rig, X);
 
-    /* ---- world: door, prompts, fountain ---- */
-    door.t = c01(door.t + ((door.open ? 1 : -1) * dt) / 0.9);
-    const da = sm(0, 1, door.t) * 1.75;
+    /* ---- world: automatic door swing, prompts, fountain ---- */
+    door.t = c01(door.t + ((door.open ? 1 : -1) * dt) / 0.72);
+    const da = sm(0, 1, door.t) * 1.72 * doorDir;
     door.left.rotation.y = da; door.right.rotation.y = -da;
     day = damp(day, dayTarget, 1.9, Math.min(rawDt, 0.6));
     sky.uniforms.uDay.value = day;
@@ -666,8 +760,8 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     const lightTarget = tmpLightTarget.set(Math.round(pos.x * 2) / 2, 0, Math.round(pos.z * 2) / 2);
     key.position.copy(sunFrom).multiplyScalar(210).add(lightTarget);
     key.target.position.copy(lightTarget);
-    // Re-render shadows only when the light, day, or character actually moved (smooth + no waste).
-    if (lightTarget.x !== lastShadowX || lightTarget.z !== lastShadowZ || Math.abs(day - lastShadowDay) > 0.001 || spd > 0.05 || jet) {
+    // Re-render shadows only when the light, day, character, or door actually moved (smooth + no waste).
+    if (lightTarget.x !== lastShadowX || lightTarget.z !== lastShadowZ || Math.abs(day - lastShadowDay) > 0.001 || spd > 0.05 || jet || (door.t > 0 && door.t < 1)) {
       renderer.shadowMap.needsUpdate = true;
       lastShadowX = lightTarget.x; lastShadowZ = lightTarget.z; lastShadowDay = day;
     }
@@ -682,16 +776,14 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     nearSeat = null;
     if (sit) prompt = sit.leaving ? null : "Stand up";
     else if (grounded) {
-      if (y < 12 && Math.hypot(pos.x - door.x, pos.z - door.z) < 10.5) prompt = door.open ? "Close door" : "Open door";
-      else {
-        let best = 4.7;
-        for (const s of seats) {
-          if (Math.abs(y - s.y) > 3.5) continue;
-          const d = Math.hypot(s.x - pos.x, s.z - pos.z);
-          if (d < best) { best = d; nearSeat = s; }
-        }
-        if (nearSeat) prompt = "Sit";
+      let best = 5.6;
+      for (const s of seats) {
+        const seatFloor = Math.max(0, s.y - 1.74);
+        if (Math.abs(y - seatFloor) > 2.4) continue;
+        const d = Math.hypot(s.x - pos.x, s.z - pos.z);
+        if (d < best) { best = d; nearSeat = s; }
       }
+      if (nearSeat) prompt = "Sit";
     }
     const isNight = dayTarget < 0.5;
     if (prompt !== last.prompt || crouch !== last.crouching || !!sit !== last.sitting || isNight !== last.night || jet !== last.jet) {
@@ -704,12 +796,12 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       const d = wrap(facing + Math.PI - camYaw);
       camYaw += Math.sin(d) * Math.min(1, dt * 1.3) * c01(spd / 6);
     }
-    const sitDrop = sit ? 1.1 * sm(0, 1, sit.w) : 0;
+    const sitDrop = sit ? 1.55 * sm(0, 1, sit.w) : 0;
     camTarget.x = damp(camTarget.x, pos.x, 14, dt);
     camTarget.z = damp(camTarget.z, pos.z, 14, dt);
     const skyLookHeight = Math.max(0, 0.18 - camPitch) * 11;
     // Keep the player centred at altitude instead of aiming far below a flying avatar.
-    camTarget.y = damp(camTarget.y, 4.4 + y - crouchW * 1.0 - sitDrop + skyLookHeight, 8, dt);
+    camTarget.y = damp(camTarget.y, 5.25 + y - crouchW * 1.25 - sitDrop + skyLookHeight, 8, dt);
     const inside = inBox(hall.interior, pos.x, pos.z) && y < 1.86 + hall.interior.ceil;
     const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
     let rOk = 3;

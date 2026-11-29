@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Armchair, ArrowBigUp, ArrowDown, ArrowUp, DoorClosed, DoorOpen, Expand, Loader2, Moon, PersonStanding, Plane, Sun } from "lucide-react";
+import { Armchair, ArrowBigUp, ArrowDown, ArrowUp, Expand, Loader2, Moon, Orbit, PersonStanding, Plane, Sun } from "lucide-react";
 import { createSimulator, type Action, type SimApi, type SimState } from "./three/simulator";
 import { cn } from "./utils/cn";
 
@@ -8,8 +8,6 @@ const REACH = 46; // px of joystick travel
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 const PROMPT_ICON: Record<string, ReactNode> = {
-  "Open door": <DoorOpen className="h-5 w-5" />,
-  "Close door": <DoorClosed className="h-5 w-5" />,
   Sit: <Armchair className="h-5 w-5" />,
   "Stand up": <PersonStanding className="h-5 w-5" />,
 };
@@ -27,6 +25,16 @@ export default function Simulator() {
   const [landscape, setLandscape] = useState(false);
   const altitudePointer = useRef<number | null>(null);
   const altitudeRef = useRef<HTMLDivElement>(null);
+  const [gyroOn, setGyroOn] = useState(false);
+  const gyroRef = useRef({
+    target: { x: 0, y: 0 },
+    cur: { x: 0, y: 0 },
+    base: { b: 0, g: 0 },
+    calibrated: false,
+    active: false,
+    hold: false,
+    raf: 0,
+  });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -34,10 +42,81 @@ export default function Simulator() {
     const api = createSimulator(host, { onReady: () => setReady(true), onState: setState });
     apiRef.current = api;
     return () => {
+      const g = gyroRef.current;
+      g.active = false;
+      cancelAnimationFrame(g.raf);
       api.dispose();
       apiRef.current = null;
     };
   }, []);
+
+  /* ---------- gyroscope movement: tilt the device to walk & sprint ---------- */
+  useEffect(() => {
+    const shape = (v: number) => {
+      const a = Math.abs(v);
+      if (a < 5) return 0; // 5° deadzone around the calibrated resting tilt
+      return Math.sign(v) * Math.min(1, (a - 5) / 22); // 27° tilt = full sprint
+    };
+    const onGyro = (e: DeviceOrientationEvent) => {
+      const g = gyroRef.current;
+      if (!g.active || e.beta == null || e.gamma == null) return;
+      if (!g.calibrated) {
+        g.base.b = e.beta;
+        g.base.g = e.gamma;
+        g.calibrated = true;
+      }
+      const angle = ((screen.orientation?.angle ?? 0) as number) | 0;
+      const db = e.beta - g.base.b;
+      const dg = e.gamma - g.base.g;
+      const th = (angle * Math.PI) / 180;
+      const pitch = db * Math.cos(th) + dg * Math.sin(th); // tilt about screen-right axis
+      const roll = -db * Math.sin(th) + dg * Math.cos(th); // tilt about screen-up axis
+      g.target.y = shape(-pitch); // push top of the device away = walk forward
+      g.target.x = shape(roll); // roll right = strafe right
+    };
+    const loop = () => {
+      const g = gyroRef.current;
+      if (g.active) {
+        g.cur.x += (g.target.x - g.cur.x) * 0.16;
+        g.cur.y += (g.target.y - g.cur.y) * 0.16;
+        if (!g.hold) apiRef.current?.setMove(g.cur.x, g.cur.y);
+      }
+      g.raf = requestAnimationFrame(loop);
+    };
+    window.addEventListener("deviceorientation", onGyro);
+    gyroRef.current.raf = requestAnimationFrame(loop);
+    return () => {
+      window.removeEventListener("deviceorientation", onGyro);
+      gyroRef.current.active = false;
+      cancelAnimationFrame(gyroRef.current.raf);
+    };
+  }, []);
+
+  const toggleGyro = async () => {
+    const g = gyroRef.current;
+    if (g.active) {
+      g.active = false;
+      g.target.x = 0;
+      g.target.y = 0;
+      g.cur.x = 0;
+      g.cur.y = 0;
+      apiRef.current?.setMove(0, 0);
+      setGyroOn(false);
+      return;
+    }
+    if (!("DeviceOrientationEvent" in window)) return;
+    const DOE = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<"granted" | "denied"> };
+    if (typeof DOE.requestPermission === "function") {
+      try {
+        if ((await DOE.requestPermission()) !== "granted") return;
+      } catch {
+        return;
+      }
+    }
+    g.calibrated = false;
+    g.active = true;
+    setGyroOn(true);
+  };
 
   useEffect(() => {
     const syncFullscreen = () => {
@@ -92,11 +171,13 @@ export default function Simulator() {
       dy = (dy / d) * REACH;
     }
     setKnob({ x: dx, y: dy, on: true });
+    gyroRef.current.hold = true;
     apiRef.current?.setMove(dx / REACH, -dy / REACH);
   };
   const release = (e: React.PointerEvent) => {
     if (pointerId.current !== e.pointerId) return;
     pointerId.current = null;
+    gyroRef.current.hold = false;
     setKnob({ x: 0, y: 0, on: false });
     apiRef.current?.setMove(0, 0);
   };
@@ -216,6 +297,17 @@ export default function Simulator() {
             <Btn label="Jet Off" wide active onPress={() => apiRef.current?.toggleJet()}><Plane className="h-5 w-5" /></Btn>
           </>
         )}
+        <button
+          aria-label={gyroOn ? "Gyroscope movement on" : "Gyroscope movement off"}
+          aria-pressed={gyroOn}
+          onPointerDown={(e) => { e.preventDefault(); void toggleGyro(); }}
+          className={cn(
+            "flex h-[56px] w-[56px] items-center justify-center rounded-2xl border shadow-[0_10px_28px_rgba(0,0,0,0.35)] backdrop-blur-md transition-transform active:scale-90 md:h-[64px] md:w-[64px]",
+            gyroOn ? "border-amber-200/70 bg-amber-400/30 text-amber-100" : "border-white/20 bg-black/30 text-white"
+          )}
+        >
+          <Orbit className="h-7 w-7" />
+        </button>
       </div>
 
       {!ready && (
