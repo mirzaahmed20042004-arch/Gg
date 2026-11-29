@@ -179,7 +179,8 @@ function setHandPose(h: Hand, curl: number, spread: number) {
 export function applyExtras(rig: Rig, x: Extras) {
   setHandPose(rig.handL, x.curlL, x.spreadL);
   setHandPose(rig.handR, x.curlR, x.spreadR);
-  rig.energyMat.emissiveIntensity = 2.35 + x.energyPulse * 0.75 - x.eyeClose * 0.35;
+  // Bright luminous cyan energy glow across every body light strip, node ring AND the face eye-mask
+  rig.energyMat.emissiveIntensity = 3.1 + x.energyPulse * 1.3 - x.eyeClose * 0.35;
 }
 
 interface AddOpts {
@@ -220,6 +221,29 @@ function buildSculptedHeadVisor(): THREE.BufferGeometry {
   }
   geo.computeVertexNormals();
   return geo;
+}
+
+/** Seamless wrap-around glowing eye-mask band cut from the exact same sculpted head curvature — zero holes. */
+function buildFaceMaskGeo(): THREE.BufferGeometry {
+  const src = buildSculptedHeadVisor();
+  const pos = src.attributes.position;
+  const index = src.index!;
+  const keep: number[] = [];
+  for (let t = 0; t < index.count; t += 3) {
+    const a = index.getX(t), b = index.getX(t + 1), c = index.getX(t + 2);
+    if (
+      Math.min(pos.getZ(a), pos.getZ(b), pos.getZ(c)) > 0.04 &&
+      Math.min(pos.getY(a), pos.getY(b), pos.getY(c)) > 0.36 &&
+      Math.max(pos.getY(a), pos.getY(b), pos.getY(c)) < 0.86
+    ) {
+      keep.push(a, b, c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", pos.clone());
+  g.setIndex(keep);
+  g.computeVertexNormals();
+  return g;
 }
 
 /** Build the hyper-detailed 3D female cybernetic humanoid matching both front & back reference views. */
@@ -309,6 +333,9 @@ export function buildCharacter(): Rig {
     roughness: 0.12,
     metalness: 0.08,
     toneMapped: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
 
   // Shared high-smoothness primitive geometries
@@ -586,29 +613,15 @@ export function buildCharacter(): Rig {
     add(neck, unitBoxG, titaniumTrim, 0, ny, -0.19, { s: [0.062, 0.08, 0.05], tiny: true });
   }
 
-  // Head: custom sculpted feminine ovoid faceless visor dome + jawline/occipital dark seams + glowing ear pods
+  // Head: custom sculpted feminine ovoid dome — perfectly smooth pearl-white shell, zero bumps on the back & sides
   const visorGeo = buildSculptedHeadVisor();
   const HS = 1.1; // slightly larger graceful head for natural 7.5-head figure proportions
-  // Dark inner skull core (slightly inset so jawline & occipital panel gaps read razor-sharp!)
+  // Dark inner skull core (slightly inset beneath the white shell)
   add(head, visorGeo, darkAlloy, 0, 0.006, -0.009, { s: [HS * 0.985, HS * 0.985, HS * 0.985] });
-  // Smooth uninterrupted pearl-white front visor & upper cranium
+  // Smooth uninterrupted pearl-white shell: clean face front AND completely smooth egg-free back of head
   add(head, visorGeo, armorWhite, 0, 0, 0.013, { s: [HS, HS, HS] });
-
-  // Twin lower occipital white cheek/jaw plates keep the back head beautifully sculpted (Back reference!)
-  for (const s of [-1, 1] as Side[]) {
-    add(head, hiSphereG, armorTrim, s * 0.21, 0.32, -0.24, {
-      r: [0.28, -s * 0.38, 0],
-      s: [0.21, 0.26, 0.21],
-      tiny: true,
-    });
-    // Smooth pearl-white ear pod with a sleek white C-arch — no dark seams or glowing rings anywhere on the back head
-    add(head, midSphereG, armorWhite, s * 0.44, 0.52, -0.01, { s: [0.115, 0.135, 0.115] });
-    add(head, thinTorusG, armorWhite, s * 0.45, 0.52, -0.01, {
-      r: [0, (s * Math.PI) / 2, 0],
-      s: [0.185, 0.185, 0.85],
-      tiny: true,
-    });
-  }
+  // Full-face glowing blue eye mask — one seamless curved band, no holes, same cyan energy glow as the body lights!
+  add(head, buildFaceMaskGeo(), energyMat, 0, 0, 0.013, { s: [HS * 1.05, HS * 1.05, HS * 1.05] });
 
   /* ==========================================================================
    * 5. ARTICULATED 5-DIGIT CYBERNETIC HANDS
