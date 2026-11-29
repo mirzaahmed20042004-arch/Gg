@@ -23,6 +23,8 @@ export default function Simulator() {
   const [altitude, setAltitude] = useState({ value: 0, on: false });
   const [landscapeFallback, setLandscapeFallback] = useState(false);
   const [landscape, setLandscape] = useState(false);
+  const [portrait, setPortrait] = useState(false);
+  const autoTried = useRef(false);
   const altitudePointer = useRef<number | null>(null);
   const altitudeRef = useRef<HTMLDivElement>(null);
 
@@ -46,9 +48,11 @@ export default function Simulator() {
       }
     };
     const syncViewport = () => {
+      setPortrait(window.innerHeight > window.innerWidth);
       if (landscape && window.innerWidth >= window.innerHeight) setLandscapeFallback(false);
       else if (landscape && !document.fullscreenElement && window.innerHeight > window.innerWidth) setLandscapeFallback(true);
     };
+    syncViewport();
     document.addEventListener("fullscreenchange", syncFullscreen);
     window.addEventListener("resize", syncViewport);
     return () => {
@@ -115,8 +119,25 @@ export default function Simulator() {
   };
 
   return (
-    <div className={`relative h-dvh w-full touch-none select-none overflow-hidden bg-[#0b1420] text-white ${landscapeFallback ? "landscape-fallback" : ""} ${landscape ? "landscape-mode" : ""}`}>
+    <div className={`relative h-dvh w-full touch-none select-none overflow-hidden bg-[#0b1420] text-white ${landscapeFallback ? "landscape-fallback" : ""} ${landscape ? "landscape-mode" : ""}`}
+      onPointerDownCapture={() => {
+        // the game is landscape-only: the very first touch rotates into landscape
+        if (window.innerHeight > window.innerWidth && !autoTried.current) {
+          autoTried.current = true;
+          void toggleLandscape();
+        }
+      }}>
       <div ref={hostRef} className="absolute inset-0" />
+
+      {/* portrait is retired: this game opens & plays in LANDSCAPE only */}
+      {portrait && !landscapeFallback && !landscape && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-[#0b1420]/95 text-center"
+          onPointerDown={(e) => { e.preventDefault(); autoTried.current = true; void toggleLandscape(); }}>
+          <Expand className="h-12 w-12 animate-pulse text-cyan-300" />
+          <div className="text-lg font-bold tracking-wide text-cyan-100">PHONE GHUMAAYEIN — LANDSCAPE</div>
+          <div className="max-w-xs text-sm text-white/70">Game sirf landscape mein khulta hai. Tap karein ya phone ko ghuma dein.</div>
+        </div>
+      )}
 
       {/* real Karachi map streaming status */}
       {state.cityLoading && (

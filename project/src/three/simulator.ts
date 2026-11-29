@@ -5,6 +5,7 @@ import { buildPark } from "./park";
 import { tex, type Collider, type Seat } from "./kit";
 import { createSky, buildOpenWorld, SUN_DIR, MOON_DIR, WORLD_LIMIT } from "./world";
 import { CityManager, ColliderGrid } from "./city";
+import { NpcManager } from "./npc";
 
 export type Action = "jump" | "crouch" | "clap" | "kick" | "punch" | "interact";
 export interface SimState { prompt: string | null; crouching: boolean; sitting: boolean; night: boolean; jet: boolean; cityLoading?: boolean }
@@ -94,6 +95,8 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   // The real Karachi city (live OpenStreetMap) streams in around the player with exact metre coordinates.
   const cityGrid = new ColliderGrid();
   const city = new CityManager(scene, cityGrid, mobile);
+  // Real Karachi NPCs live their lives on the real streets
+  const npcs = new NpcManager(scene, city, mobile);
   // Fixed park-lamp lights (no reassignment while walking/flying — no exchanging).
   const lampPool = Array.from({ length: mobile ? 8 : 12 }, (_, i) => {
     const light = new THREE.PointLight(0xffd9a2, 0, 52, 2);
@@ -769,6 +772,9 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     openWorld.update(t);
     // Stream the real Karachi map around the player (fetch → build → cache → dispose far tiles).
     city.update(pos.x, pos.z);
+    city.setNight(1 - day); // windows light up as the sun goes down
+    npcs.update(pos.x, pos.z, rawDt, day < 0.5);
+
     hall.winExt.emissive.setHex(0xffcf94);
     hall.winExt.emissiveIntensity = (1 - day) * 0.55;
     hall.tubeMaterial.emissiveIntensity = 0.04 + (1 - day) * 2.0;
