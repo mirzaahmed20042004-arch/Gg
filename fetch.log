@@ -1,10 +1,25 @@
 bbox(s,w,n,e): 24.840780,67.015229,24.873120,67.050871
-  FAIL overpass try#1 overpass-api.de after 1.1s: HTTP 502
+  FAIL osm-api try#1 after 2.7s: HTTP 400
+  FAIL osm-api try#2 after 2.0s: HTTP 400
+  FAIL osm-api try#3 after 2.0s: HTTP 400
+  FAIL osm-api try#4 after 2.0s: HTTP 400
+  FAIL osm-api try#5 after 2.0s: HTTP 400
+  FAIL osm-api try#6 after 2.0s: HTTP 400
+falling back to Overpass mirrors with 2x2 sub-boxes...
+  FAIL overpass try#1 overpass-api.de after 34.0s: HTTP 400
   FAIL overpass try#2 overpass.kumi.systems after 300.0s: This operation was aborted
-  FAIL overpass try#3 overpass.private.coffee after 230.9s: HTTP 400
+  FAIL overpass try#3 overpass.private.coffee after 111.0s: HTTP 400
   FAIL overpass try#4 overpass.osm.ch after 0.8s: HTTP 400
-  FAIL overpass try#5 maps.mail.ru after 7.2s: HTTP 400
-  FAIL overpass try#6 overpass.osm.jp after 0.3s: fetch failed
-switching buildings to OSM API 0.6 fallback...
-FETCH FAILED: ReferenceError: bbox is not defined
-    at main (file:///home/runner/work/Gg/Gg/scripts/fetch_karachi.mjs:178:33)
+  FAIL overpass try#1 overpass-api.de after 31.2s: HTTP 400
+  FAIL overpass try#2 overpass.kumi.systems after 249.9s: HTTP 502
+  FAIL overpass try#3 overpass.private.coffee after 300.0s: This operation was aborted
+  FAIL overpass try#4 overpass.osm.ch after 0.4s: HTTP 400
+  FAIL overpass try#1 overpass-api.de after 32.5s: HTTP 400
+  FAIL overpass try#2 overpass.kumi.systems after 300.0s: This operation was aborted
+  FAIL overpass try#3 overpass.private.coffee after 250.0s: HTTP 400
+  FAIL overpass try#4 overpass.osm.ch after 0.4s: HTTP 400
+  FAIL overpass try#1 overpass-api.de after 0.5s: HTTP 502
+  FAIL overpass try#2 overpass.kumi.systems after 107.4s: HTTP 400
+  FAIL overpass try#3 overpass.private.coffee after 115.6s: HTTP 400
+  FAIL overpass try#4 overpass.osm.ch after 0.4s: HTTP 400
+  FAIL overpass try#1 overpass-api.de after 0.4s: HTTP 502
