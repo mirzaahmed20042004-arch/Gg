@@ -652,8 +652,11 @@ export class CityManager {
   constructor(
     private scene: THREE.Scene,
     private grid: ColliderGrid,
-    private mobile: boolean
-  ) {}
+    mobile: boolean
+  ) {
+    // R stays 2 for both phone & desktop right now; kept for future tuning
+    void mobile;
+  }
 
   private tileKey(ix: number, iz: number) { return ix + ":" + iz; }
 
