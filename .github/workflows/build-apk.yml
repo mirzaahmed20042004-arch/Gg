@@ -39,11 +39,19 @@ jobs:
             -dname "CN=Karachi City Walk, OU=Game, O=Karachi, L=Karachi, C=PK"
       - name: Build signed release APK
         working-directory: android
-        run: gradle assembleRelease --no-daemon
+        shell: bash
+        run: set -o pipefail; gradle assembleRelease --no-daemon 2>&1 | tee gradle.log
         env:
           KS_PATH: ${{ github.workspace }}/karachi.keystore
           KS_PASS: karachi2026
           KS_ALIAS: karachi
+      - name: Save gradle log for debugging
+        if: failure()
+        run: |
+          git config user.name "karachi-bot"
+          git config user.email "karachi-bot@users.noreply.github.com"
+          git add android/gradle.log
+          git diff --cached --quiet || (git commit -m "gradle build log (auto, for debugging)" && git push)
       - name: Publish APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
