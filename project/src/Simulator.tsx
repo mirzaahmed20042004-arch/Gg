@@ -18,13 +18,11 @@ export default function Simulator() {
   const stickRef = useRef<HTMLDivElement>(null);
   const pointerId = useRef<number | null>(null);
   const [ready, setReady] = useState(false);
-  const [state, setState] = useState<SimState>({ prompt: null, crouching: false, sitting: false, night: false, jet: false, cityLoading: false });
+  const [state, setState] = useState<SimState>({ prompt: null, crouching: false, sitting: false, night: false, jet: false });
   const [knob, setKnob] = useState({ x: 0, y: 0, on: false });
   const [altitude, setAltitude] = useState({ value: 0, on: false });
   const [landscapeFallback, setLandscapeFallback] = useState(false);
   const [landscape, setLandscape] = useState(false);
-  const [portrait, setPortrait] = useState(false);
-  const autoTried = useRef(false);
   const altitudePointer = useRef<number | null>(null);
   const altitudeRef = useRef<HTMLDivElement>(null);
 
@@ -48,11 +46,9 @@ export default function Simulator() {
       }
     };
     const syncViewport = () => {
-      setPortrait(window.innerHeight > window.innerWidth);
       if (landscape && window.innerWidth >= window.innerHeight) setLandscapeFallback(false);
       else if (landscape && !document.fullscreenElement && window.innerHeight > window.innerWidth) setLandscapeFallback(true);
     };
-    syncViewport();
     document.addEventListener("fullscreenchange", syncFullscreen);
     window.addEventListener("resize", syncViewport);
     return () => {
@@ -119,38 +115,8 @@ export default function Simulator() {
   };
 
   return (
-    <div className={`relative h-dvh w-full touch-none select-none overflow-hidden bg-[#0b1420] text-white ${landscapeFallback ? "landscape-fallback" : ""} ${landscape ? "landscape-mode" : ""}`}
-      onPointerDownCapture={() => {
-        // the game is landscape-only: the very first touch rotates into landscape
-        if (window.innerHeight > window.innerWidth && !autoTried.current) {
-          autoTried.current = true;
-          void toggleLandscape();
-        }
-      }}>
+    <div className={`relative h-dvh w-full touch-none select-none overflow-hidden bg-[#0b1420] text-white ${landscapeFallback ? "landscape-fallback" : ""} ${landscape ? "landscape-mode" : ""}`}>
       <div ref={hostRef} className="absolute inset-0" />
-
-      {/* portrait is retired: this game opens & plays in LANDSCAPE only */}
-      {portrait && !landscapeFallback && !landscape && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-[#0b1420]/95 text-center"
-          onPointerDown={(e) => { e.preventDefault(); autoTried.current = true; void toggleLandscape(); }}>
-          <Expand className="h-12 w-12 animate-pulse text-cyan-300" />
-          <div className="text-lg font-bold tracking-wide text-cyan-100">PHONE GHUMAAYEIN — LANDSCAPE</div>
-          <div className="max-w-xs text-sm text-white/70">Game sirf landscape mein khulta hai. Tap karein ya phone ko ghuma dein.</div>
-        </div>
-      )}
-
-      {/* real Karachi map streaming status */}
-      {state.cityLoading && (
-        <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-cyan-200/40 bg-black/55 px-4 py-1.5 text-[11px] font-semibold tracking-wide text-cyan-100 backdrop-blur-md md:top-5">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          REAL KARACHI STREAMING…
-        </div>
-      )}
-
-      {/* data attribution (required by OSM/Esri licenses) */}
-      <div className="pointer-events-none absolute bottom-1 left-2 z-20 text-[9px] leading-tight text-white/45">
-        Map © OpenStreetMap contributors · Imagery © Esri
-      </div>
 
       {/* contextual prompt: open / close / sit / stand */}
       {state.prompt && (

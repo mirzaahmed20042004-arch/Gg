@@ -4,11 +4,9 @@ import { buildHall, type Bounds } from "./hall";
 import { buildPark } from "./park";
 import { tex, type Collider, type Seat } from "./kit";
 import { createSky, buildOpenWorld, SUN_DIR, MOON_DIR, WORLD_LIMIT } from "./world";
-import { CityManager, ColliderGrid } from "./city";
-import { NpcManager } from "./npc";
 
 export type Action = "jump" | "crouch" | "clap" | "kick" | "punch" | "interact";
-export interface SimState { prompt: string | null; crouching: boolean; sitting: boolean; night: boolean; jet: boolean; cityLoading?: boolean }
+export interface SimState { prompt: string | null; crouching: boolean; sitting: boolean; night: boolean; jet: boolean }
 export interface SimOptions { onReady?: () => void; onState?: (s: SimState) => void }
 export interface SimApi {
   setMove: (x: number, y: number) => void;
@@ -91,12 +89,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   const seats: Seat[] = [];
   const hall = buildHall(scene, colliders, seats, mobile);
   const park = buildPark(scene, colliders, seats, mobile);
-  const openWorld = buildOpenWorld(scene, colliders, false);
-  // The real Karachi city (live OpenStreetMap) streams in around the player with exact metre coordinates.
-  const cityGrid = new ColliderGrid();
-  const city = new CityManager(scene, cityGrid, mobile);
-  // Real Karachi NPCs live their lives on the real streets
-  const npcs = new NpcManager(scene, city, mobile);
+  const openWorld = buildOpenWorld(scene, colliders);
   // Fixed park-lamp lights (no reassignment while walking/flying — no exchanging).
   const lampPool = Array.from({ length: mobile ? 8 : 12 }, (_, i) => {
     const light = new THREE.PointLight(0xffd9a2, 0, 52, 2);
@@ -120,7 +113,7 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
   let punchLeft = true;
   let sit: { seat: Seat; from: THREE.Vector3; w: number; leaving: boolean } | null = null;
   let nearSeat: Seat | null = null;
-  let last: SimState = { prompt: null, crouching: false, sitting: false, night: false, jet: false, cityLoading: false };
+  let last: SimState = { prompt: null, crouching: false, sitting: false, night: false, jet: false };
   let doorDir: 1 | -1 = 1;
   let doorHold = 0;
   let pushDoorW = 0;
@@ -133,14 +126,12 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
         h = Math.max(h, r[4]);
       }
     }
-    // Real city buildings are solid & their roofs are climbable/landable
-    h = Math.max(h, city.heightAt(x, z, curY, 2.6));
     return h;
   };
   const keys = new Set<string>();
 
   const resolve = (p: THREE.Vector3, py = 0) => {
-    for (let it = 0; it < 2; it++) {
+    for (let it = 0; it < 2; it++)
       for (const c of colliders) {
         // Real height logic: flying above a solid's top means no collision.
         if (c.top !== undefined && py >= c.top) continue;
@@ -161,20 +152,6 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
           if (m === l) p.x = c.minX - R; else if (m === r) p.x = c.maxX + R; else if (m === n) p.z = c.minZ - R; else p.z = c.maxZ + R;
         } else { const d = Math.sqrt(d2); p.x = nx + (dx / d) * R; p.z = nz + (dz / d) * R; }
       }
-      // Real streamed city buildings block movement just like every other solid.
-      for (const c of city.collidersNear(p.x, p.z, R + 2)) {
-        if (c.kind !== "box") continue;
-        if (c.active && !c.active()) continue; // e.g. flyover decks (walk under, land on top)
-        if (c.top !== undefined && py >= c.top) continue;
-        const nx = clamp(p.x, c.minX, c.maxX), nz = clamp(p.z, c.minZ, c.maxZ);
-        const dx = p.x - nx, dz = p.z - nz, d2 = dx * dx + dz * dz;
-        if (d2 >= R * R) continue;
-        if (d2 < 1e-8) {
-          const l = p.x - c.minX, r = c.maxX - p.x, n = p.z - c.minZ, f = c.maxZ - p.z, m = Math.min(l, r, n, f);
-          if (m === l) p.x = c.minX - R; else if (m === r) p.x = c.maxX + R; else if (m === n) p.z = c.minZ - R; else p.z = c.maxZ + R;
-        } else { const d = Math.sqrt(d2); p.x = nx + (dx / d) * R; p.z = nz + (dz / d) * R; }
-      }
-    }
     p.x = clamp(p.x, -WORLD_LIMIT, WORLD_LIMIT);
     p.z = clamp(p.z, -WORLD_LIMIT, WORLD_LIMIT);
   };
@@ -770,11 +747,6 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
     sky.update(t, camera.position, day);
     park.update(t, day);
     openWorld.update(t);
-    // Stream the real Karachi map around the player (fetch → build → cache → dispose far tiles).
-    city.update(pos.x, pos.z);
-    city.setNight(1 - day); // windows light up as the sun goes down
-    npcs.update(pos.x, pos.z, rawDt, day < 0.5);
-
     hall.winExt.emissive.setHex(0xffcf94);
     hall.winExt.emissiveIntensity = (1 - day) * 0.55;
     hall.tubeMaterial.emissiveIntensity = 0.04 + (1 - day) * 2.0;
@@ -814,9 +786,8 @@ export function createSimulator(host: HTMLElement, opts: SimOptions = {}): SimAp
       if (nearSeat) prompt = "Sit";
     }
     const isNight = dayTarget < 0.5;
-    const cityLoading = city.loading;
-    if (prompt !== last.prompt || crouch !== last.crouching || !!sit !== last.sitting || isNight !== last.night || jet !== last.jet || cityLoading !== last.cityLoading) {
-      last = { prompt, crouching: crouch, sitting: !!sit, night: isNight, jet, cityLoading };
+    if (prompt !== last.prompt || crouch !== last.crouching || !!sit !== last.sitting || isNight !== last.night || jet !== last.jet) {
+      last = { prompt, crouching: crouch, sitting: !!sit, night: isNight, jet };
       opts.onState?.(last);
     }
 
